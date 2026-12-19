@@ -42,6 +42,7 @@ from backend.utils import (
     remove_old_videos,
     unkeep,
 )
+from backend.vpn_pool import get_vpn_pool
 
 logger = logging.getLogger(__name__)
 logger.setLevel(_logging.INFO)
@@ -461,6 +462,14 @@ def get_download_jobs(page: int = 0, items_per_page: int = 50, status: str = Non
             "has_next": page < total_pages - 1,
         },
     }
+
+
+@app.get("/api/vpn/status")
+def vpn_status():
+    """State of the VPN gateways yt-dlp downloads through."""
+    pool = get_vpn_pool()
+    pool.refresh_public_ips()
+    return pool.status()
 
 
 @log_decorator

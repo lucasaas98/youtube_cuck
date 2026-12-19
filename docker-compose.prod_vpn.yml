@@ -1,0 +1,129 @@
+# yt-dlp goes out through a pool of gluetun gateways used as HTTP proxies.
+# When YouTube blocks a gateway's exit IP ("confirm you're not a bot"), the
+# backend asks that gateway, through its control server, to reconnect to
+# another server of its SERVER_COUNTRIES, and retries the job through the
+# others meanwhile.
+#
+# Credentials come from .env next to this file (not in git); see .env.example. Everything else runs on the plain compose network, so a
+# reconnect never takes the site or the database down.
+
+x-vpn-gateway: &vpn-gateway
+    image: qmcgaw/gluetun
+    init: true
+    restart: unless-stopped
+    devices:
+        - /dev/net/tun:/dev/net/tun
+    cap_add:
+        - NET_ADMIN
+    sysctls:
+        net.ipv4.conf.all.rp_filter: 2
+        net.ipv6.conf.all.disable_ipv6: 1
+
+x-vpn-env: &vpn-env
+    VPN_SERVICE_PROVIDER: "protonvpn"
+    OPENVPN_USER: ${OPENVPN_USER:?set OPENVPN_USER in .env}
+    OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:?set OPENVPN_PASSWORD in .env}
+    HTTPPROXY: "on"
+    # Lets the backend read the exit IP and reconnect to another server
+    HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_API_KEY:?set GLUETUN_API_KEY in .env}","routes":["GET /v1/publicip/ip","PUT /v1/vpn/status","GET /v1/vpn/status"]}'
+
+x-proxy-env: &proxy-env
+    # General outbound traffic (RSS, thumbnails, view counts) via the first gateway
+    HTTP_PROXY: http://yt_vpn_1:8888
+    HTTPS_PROXY: http://yt_vpn_1:8888
+    http_proxy: http://yt_vpn_1:8888
+    https_proxy: http://yt_vpn_1:8888
+    NO_PROXY: localhost,127.0.0.1,yt_mysql,yt_backend,yt_frontend,yt_nginx,yt_vpn_1,yt_vpn_2,yt_vpn_3
+    no_proxy: localhost,127.0.0.1,yt_mysql,yt_backend,yt_frontend,yt_nginx,yt_vpn_1,yt_vpn_2,yt_vpn_3
+
+services:
+    yt_vpn_1:
+        <<: *vpn-gateway
+        container_name: yt_vpn_1
+        environment:
+            <<: *vpn-env
+            SERVER_COUNTRIES: "Portugal,Spain,France,Switzerland"
+
+    yt_vpn_2:
+        <<: *vpn-gateway
+        container_name: yt_vpn_2
+        environment:
+            <<: *vpn-env
+            SERVER_COUNTRIES: "Finland,Sweden,Norway"
+
+    yt_vpn_3:
+        <<: *vpn-gateway
+        container_name: yt_vpn_3
+        environment:
+            <<: *vpn-env
+            SERVER_COUNTRIES: "Germany,Netherlands,United Kingdom,Poland"
+
+    yt_nginx:
+        container_name: yt_nginx
+        restart: unless-stopped
+        build:
+            context: ./nginx_server
+            args:
+                - SERVER_IP=yt_frontend
+                - PORT=5010
+        ports:
+            - 55055:80
+        volumes:
+            - /youtube/cuck/data:/data
+        depends_on:
+            - yt_frontend
+
+    yt_mysql:
+        container_name: yt_mysql
+        image: mysql:8.0
+        restart: unless-stopped
+        cap_add:
+            - SYS_NICE
+        environment:
+            MYSQL_DATABASE: youtube_cuck
+            MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+        ports:
+            - 3307:3306
+        volumes:
+            - /youtube/cuck/mysql:/var/lib/mysql
+
+    yt_frontend:
+        container_name: yt_frontend
+        restart: unless-stopped
+        build:
+            context: ./frontend
+            network: host # use the host DNS cache (unbound)
+        environment:
+            <<: *proxy-env
+            ENV_FILE: .prod_vpn.env
+            DB_HOST: yt_mysql
+            BACKEND_URL: yt_backend
+        ports:
+            - 5010:5010
+        volumes:
+            - /youtube/cuck/data:/data
+        depends_on:
+            - yt_mysql
+            - yt_backend
+
+    yt_backend:
+        container_name: yt_backend
+        restart: unless-stopped
+        build:
+            context: ./backend
+            network: host # use the host DNS cache (unbound)
+        environment:
+            <<: *proxy-env
+            ENV_FILE: .prod_vpn.env
+            DB_HOST: yt_mysql
+            VPN_GATEWAYS: yt_vpn_1,yt_vpn_2,yt_vpn_3
+            GLUETUN_API_KEY: ${GLUETUN_API_KEY:?set GLUETUN_API_KEY in .env}
+        ports:
+            - 5020:5020
+        volumes:
+            - /youtube/cuck/data:/data
+        depends_on:
+            - yt_mysql
+            - yt_vpn_1
+            - yt_vpn_2
+            - yt_vpn_3

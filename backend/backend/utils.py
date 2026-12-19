@@ -33,6 +33,7 @@ from backend.repo import (
     update_rss_date,
     update_view_count,
 )
+from backend.vpn_pool import get_vpn_pool, is_bot_check
 
 logger = logging.getLogger(__name__)
 logger.setLevel(_logging.INFO)
@@ -42,7 +43,64 @@ update_count_executor = ThreadPoolExecutor(max_workers=32)
 
 YTDLP_BIN = shutil.which("yt-dlp") or "yt-dlp"
 
+USER_AGENTS = [
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.10 Safari/605.1.1",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.3",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.",
+]
+
 _active_download_processes = {}
+
+
+def _via(gateway):
+    if gateway is None:
+        return ""
+    return f" via {gateway.host} ({gateway.public_ip or 'unknown IP'})"
+
+
+class BotCheckError(Exception):
+    """YouTube answered with its "confirm you're not a bot" sign-in wall."""
+
+    def __init__(self, message, gateway=None):
+        super().__init__(message)
+        self.gateway = gateway
+
+
+def _run_ytdlp(args, job_id=None, gateway=None):
+    """
+    Run yt-dlp through a VPN gateway and report the outcome to the pool.
+
+    Without an explicit gateway one is taken from the pool, when the pool is
+    enabled; otherwise yt-dlp uses the environment proxy settings, if any.
+
+    :param args: yt-dlp arguments, without the binary
+    :param job_id: Download job id used to register the process for cancellation
+    :param gateway: VpnGateway to use, or None to pick one
+    :return: Tuple of (returncode, stdout bytes, stderr text, gateway used)
+    """
+    pool = get_vpn_pool()
+    if gateway is None and pool.enabled:
+        gateway = pool.acquire()
+
+    command = [YTDLP_BIN]
+    if gateway is not None:
+        command += ["--proxy", gateway.proxy_url]
+    command += args
+
+    returncode, stdout, stderr = _run_tracked(command, job_id)
+    stderr_text = stderr.decode(errors="replace")
+
+    if gateway is not None:
+        if returncode == 0:
+            pool.report_success(gateway)
+        elif is_bot_check(stderr_text):
+            pool.report_blocked(gateway)
+
+    return returncode, stdout, stderr_text, gateway
+
+
 _processes_lock = threading.Lock()
 
 
@@ -309,7 +367,7 @@ def video_type(video_info):
 
 
 @log_decorator
-def extract_video_info(video_url, job_id=None):
+def extract_video_info(video_url, job_id=None, gateway=None, raise_bot_check=False):
     """
     Extracts video information for a given YouTube video URL using yt-dlp.
 
@@ -318,35 +376,39 @@ def extract_video_info(video_url, job_id=None):
 
     :param video_url: The URL of the YouTube video
     :param job_id: Download job id, used to register the process for cancellation
+    :param gateway: VpnGateway to run through, or None to pick one from the pool
+    :param raise_bot_check: Raise BotCheckError when YouTube asks to sign in
     :return: The extracted video information dict, or None on failure
     """
-    user_agents = [
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.10 Safari/605.1.1",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.",
-    ]
-
-    command = [
-        YTDLP_BIN,
+    args = [
         "--dump-single-json",
         "--user-agent",
-        random.choice(user_agents),
+        random.choice(USER_AGENTS),
         video_url,
     ]
 
     try:
-        returncode, stdout, stderr = _run_tracked(command, job_id)
-        if returncode != 0:
-            logger.error(
-                f"Failed to extract video info for {video_url}: "
-                f"{stderr.decode(errors='replace')[-500:]}"
-            )
-            return None
-        return json.loads(stdout)
+        returncode, stdout, stderr, gateway = _run_ytdlp(args, job_id, gateway)
     except Exception as error:
         logger.error(f"Failed to extract video info for {video_url}", error)
+        return None
+
+    if returncode != 0:
+        logger.error(
+            f"Failed to extract video info for {video_url}"
+            f"{_via(gateway)}: {stderr[-500:]}"
+        )
+        if raise_bot_check and is_bot_check(stderr):
+            raise BotCheckError(
+                f"YouTube bot check while extracting {video_url}{_via(gateway)}",
+                gateway,
+            )
+        return None
+
+    try:
+        return json.loads(stdout)
+    except ValueError as error:
+        logger.error(f"Failed to parse video info for {video_url}", error)
         return None
 
 
@@ -544,28 +606,21 @@ def get_video_size(video_path):
 
 
 @log_decorator
-def download_video(url, filename, job_id=None):
+def download_video(url, filename, job_id=None, gateway=None, raise_bot_check=False):
     """
     Download a video with the yt-dlp CLI in a subprocess.
 
     A subprocess can be terminated mid-download (see terminate_active_download),
     which is not possible with the in-process yt-dlp Python API.
 
-    :param url: URL of the video to download
+    :param url: Video URL
     :param filename: File name (without extension) to download to
     :param job_id: Download job id, used to register the process for cancellation
+    :param gateway: VpnGateway to run through, or None to pick one from the pool
+    :param raise_bot_check: Raise BotCheckError when YouTube asks to sign in
     :return: yt-dlp exit code (0 on success)
     """
-    user_agents = [
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.10 Safari/605.1.1",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.3",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.",
-    ]
-
-    command = [
-        YTDLP_BIN,
+    args = [
         "--format",
         "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]",
         "--output",
@@ -576,22 +631,29 @@ def download_video(url, filename, job_id=None):
         "--extractor-args",
         "youtube:player_client=default,-tv_simply",
         "--user-agent",
-        random.choice(user_agents),
+        random.choice(USER_AGENTS),
         url,
     ]
 
     try:
-        returncode, _, stderr = _run_tracked(command, job_id)
-        if returncode != 0:
-            logger.error(
-                f"Failed to fetch new video {filename} at {url} with yt-dlp: "
-                f"{stderr.decode(errors='replace')[-500:]}"
-            )
-        return returncode
+        returncode, _, stderr, gateway = _run_ytdlp(args, job_id, gateway)
     except Exception as error:
         logger.error(
             f"Failed to fetch new video {filename} at {url} with yt-dlp", error
         )
+        return None
+
+    if returncode != 0:
+        logger.error(
+            f"Failed to fetch new video {filename} at {url} with yt-dlp"
+            f"{_via(gateway)}: {stderr[-500:]}"
+        )
+        if raise_bot_check and is_bot_check(stderr):
+            raise BotCheckError(
+                f"YouTube bot check while downloading {url}{_via(gateway)}",
+                gateway,
+            )
+    return returncode
 
 
 @log_decorator

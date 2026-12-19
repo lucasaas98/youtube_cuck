@@ -2,7 +2,7 @@ data
 .venv
 __pycache__
 *.mp4
-docker-compose.prod_vpn.yml
+.env
 # Ignore all markdown files
 *.md
 

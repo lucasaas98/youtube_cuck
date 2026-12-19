@@ -1,0 +1,240 @@
+"""
+Pool of gluetun VPN gateways used as HTTP proxies for yt-dlp.
+
+YouTube blocks some VPN exit IPs with a "Sign in to confirm you're not a bot"
+check. Each gateway is a gluetun container exposing its HTTP proxy (port 8888)
+and its control server (port 8000). When a gateway gets blocked it is asked to
+reconnect, which makes gluetun pick another random server (and so another exit
+IP) from its SERVER_COUNTRIES, while the other gateways keep serving downloads.
+
+Configured with VPN_GATEWAYS (comma-separated gluetun hostnames) and
+GLUETUN_API_KEY. With no gateways configured the pool is disabled and yt-dlp
+runs without an explicit proxy, as before.
+"""
+
+import logging as _logging
+import threading
+import time
+
+import requests
+
+from backend.env_vars import GLUETUN_API_KEY, VPN_GATEWAYS
+from backend.logging import logging
+
+logger = logging.getLogger(__name__)
+logger.setLevel(_logging.INFO)
+
+PROXY_PORT = 8888
+CONTROL_PORT = 8000
+
+# How long a blocked gateway is skipped when it cannot be rotated (no API key,
+# or the rotation failed).
+BLOCKED_COOLDOWN = 30 * 60
+# How long to wait for a reconnected gateway to report a new public IP.
+ROTATION_TIMEOUT = 180
+ROTATION_POLL_INTERVAL = 3
+
+BOT_CHECK_MARKERS = (
+    "confirm you're not a bot",
+    "confirm you’re not a bot",
+)
+
+
+def is_bot_check(text):
+    """
+    Tell whether yt-dlp output is YouTube's anti-bot sign-in wall.
+
+    :param text: yt-dlp stderr text
+    :return: True when the error means the exit IP is blocked
+    """
+    lowered = text.lower()
+    return any(marker in lowered for marker in BOT_CHECK_MARKERS)
+
+
+class VpnGateway:
+    def __init__(self, host):
+        self.host = host
+        self.proxy_url = f"http://{host}:{PROXY_PORT}"
+        self.control_url = f"http://{host}:{CONTROL_PORT}"
+        self.public_ip = None
+        self.rotating = False
+        self.blocked_until = 0
+        self.last_used = 0
+        self.last_success = 0
+        self.last_block = 0
+        self.successes = 0
+        self.blocks = 0
+        self.rotations = 0
+
+    def available(self, now):
+        return not self.rotating and self.blocked_until <= now
+
+    def as_dict(self, now):
+        return {
+            "host": self.host,
+            "public_ip": self.public_ip,
+            "available": self.available(now),
+            "rotating": self.rotating,
+            "blocked_for_seconds": max(0, int(self.blocked_until - now)),
+            "successes": self.successes,
+            "blocks": self.blocks,
+            "rotations": self.rotations,
+            "last_success": self.last_success or None,
+        }
+
+
+class VpnPool:
+    def __init__(self, hosts, api_key=None):
+        self.gateways = [VpnGateway(host) for host in hosts]
+        self.api_key = api_key
+        self._lock = threading.Lock()
+        # Control-server calls go straight to the gluetun containers, never
+        # through the HTTP(S)_PROXY set in the environment.
+        self._http = requests.Session()
+        self._http.trust_env = False
+
+    @property
+    def enabled(self):
+        return bool(self.gateways)
+
+    def acquire(self):
+        """
+        Pick the gateway to use for the next yt-dlp run.
+
+        Prefers gateways whose last outcome was a success, then the least
+        recently used one, so load spreads across healthy exit IPs.
+
+        :return: A VpnGateway, or None when every gateway is blocked or rotating
+        """
+        now = time.time()
+        with self._lock:
+            candidates = [gw for gw in self.gateways if gw.available(now)]
+            if not candidates:
+                return None
+            gateway = min(
+                candidates,
+                key=lambda gw: (gw.last_block > gw.last_success, gw.last_used),
+            )
+            gateway.last_used = now
+            return gateway
+
+    def report_success(self, gateway):
+        with self._lock:
+            gateway.successes += 1
+            gateway.last_success = time.time()
+
+    def report_blocked(self, gateway):
+        """
+        Take a gateway out of rotation after a bot check and reconnect it.
+
+        :param gateway: The VpnGateway whose exit IP got blocked
+        """
+        now = time.time()
+        with self._lock:
+            gateway.blocks += 1
+            gateway.last_block = now
+            if gateway.rotating:
+                return
+            if not self.api_key:
+                gateway.blocked_until = now + BLOCKED_COOLDOWN
+                logger.warning(
+                    f"VPN gateway {gateway.host} ({gateway.public_ip}) blocked by "
+                    f"YouTube; no GLUETUN_API_KEY, skipping it for "
+                    f"{BLOCKED_COOLDOWN}s"
+                )
+                return
+            gateway.rotating = True
+
+        logger.warning(
+            f"VPN gateway {gateway.host} ({gateway.public_ip}) blocked by YouTube, "
+            "switching to another server"
+        )
+        threading.Thread(target=self._rotate, args=(gateway,), daemon=True).start()
+
+    def _control(self, method, url, **kwargs):
+        response = self._http.request(
+            method,
+            url,
+            headers={"X-API-Key": self.api_key},
+            timeout=15,
+            **kwargs,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def _set_vpn_status(self, gateway, status):
+        self._control(
+            "PUT", f"{gateway.control_url}/v1/vpn/status", json={"status": status}
+        )
+
+    def _fetch_public_ip(self, gateway):
+        data = self._control("GET", f"{gateway.control_url}/v1/publicip/ip")
+        return data.get("public_ip") or None
+
+    def _rotate(self, gateway):
+        old_ip = gateway.public_ip
+        new_ip = None
+        try:
+            self._set_vpn_status(gateway, "stopped")
+            self._set_vpn_status(gateway, "running")
+            deadline = time.time() + ROTATION_TIMEOUT
+            while time.time() < deadline:
+                time.sleep(ROTATION_POLL_INTERVAL)
+                try:
+                    new_ip = self._fetch_public_ip(gateway)
+                except requests.RequestException:
+                    new_ip = None
+                if new_ip:
+                    break
+        except requests.RequestException as error:
+            logger.error(f"Failed to rotate VPN gateway {gateway.host}: {error}")
+
+        with self._lock:
+            gateway.rotating = False
+            gateway.rotations += 1
+            if new_ip:
+                gateway.public_ip = new_ip
+                logger.info(f"VPN gateway {gateway.host} rotated: {old_ip} -> {new_ip}")
+            else:
+                gateway.blocked_until = time.time() + BLOCKED_COOLDOWN
+                logger.error(
+                    f"VPN gateway {gateway.host} did not come back with a public IP "
+                    f"within {ROTATION_TIMEOUT}s; skipping it for {BLOCKED_COOLDOWN}s"
+                )
+
+    def refresh_public_ips(self):
+        """Fill in each gateway's current exit IP, for status reporting."""
+        if not self.api_key:
+            return
+        for gateway in self.gateways:
+            if gateway.rotating:
+                continue
+            try:
+                gateway.public_ip = self._fetch_public_ip(gateway)
+            except requests.RequestException as error:
+                logger.warning(f"Could not read public IP of {gateway.host}: {error}")
+
+    def status(self):
+        now = time.time()
+        with self._lock:
+            return {
+                "enabled": self.enabled,
+                "can_rotate": bool(self.api_key),
+                "gateways": [gw.as_dict(now) for gw in self.gateways],
+            }
+
+
+_pool = None
+_pool_lock = threading.Lock()
+
+
+def get_vpn_pool():
+    """Get the process-wide VPN gateway pool built from the environment."""
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            hosts = [h.strip() for h in (VPN_GATEWAYS or "").split(",") if h.strip()]
+            _pool = VpnPool(hosts, GLUETUN_API_KEY or None)
+            if hosts:
+                logger.info(f"VPN gateway pool enabled with {len(hosts)} gateways")
+        return _pool

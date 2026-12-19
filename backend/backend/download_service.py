@@ -5,6 +5,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from time import time as current_time
 
+from backend.constants import (
+    BOT_CHECK_RETRY_BASE_DELAY,
+    BOT_CHECK_RETRY_MAX_DELAY,
+    BOT_CHECK_RETRY_WINDOW,
+)
 from backend.engine import session_scope
 from backend.logging import logging
 from backend.models import YoutubeVideo
@@ -14,6 +19,7 @@ from backend.repo import (
     update_download_job_status,
 )
 from backend.utils import (
+    BotCheckError,
     confirm_video_name,
     download_thumbnail,
     download_video,
@@ -23,6 +29,7 @@ from backend.utils import (
     terminate_active_download,
     video_type,
 )
+from backend.vpn_pool import get_vpn_pool
 
 logger = logging.getLogger(__name__)
 logger.setLevel(_logging.INFO)
@@ -60,6 +67,12 @@ class DownloadService:
         self.active_downloads = {}
         self.running = False
         self.service_thread = None
+        # Bot-check retry state per job id: first block time, attempts made,
+        # and the earliest time the job may run again. In memory only: after a
+        # restart a still-"retrying" job gets a fresh retry window.
+        self._bot_first_blocked = {}
+        self._bot_attempts = {}
+        self._not_before = {}
 
     def start(self):
         """Start the download service."""
@@ -124,14 +137,20 @@ class DownloadService:
                 pending_jobs = get_pending_download_jobs(
                     limit=10
                 )  # Get more to have better selection
-                retry_jobs = get_retry_download_jobs(limit=10)
+                retry_jobs = get_retry_download_jobs(limit=50)
 
                 logger.info(
                     f"Found {len(pending_jobs)} pending jobs, {len(retry_jobs)} retry jobs"
                 )
 
-                # Combine and sort all jobs by priority (desc) and creation time
-                all_jobs = pending_jobs + retry_jobs
+                # Combine and sort all jobs by priority (desc) and creation time,
+                # leaving out jobs still waiting out a bot-check backoff
+                now = time.time()
+                all_jobs = [
+                    job
+                    for job in pending_jobs + retry_jobs
+                    if self._not_before.get(job.id, 0) <= now
+                ]
                 jobs_to_process = sorted(
                     all_jobs, key=lambda job: (-job.priority, job.created_at)
                 )[:available_slots]
@@ -183,6 +202,18 @@ class DownloadService:
         """
         logger.info(f"Starting download job {job.id} for video: {job.video_title}")
 
+        vpn_pool = get_vpn_pool()
+        gateway = None
+        if vpn_pool.enabled:
+            gateway = vpn_pool.acquire()
+            if gateway is None:
+                self._defer_job(
+                    job,
+                    BOT_CHECK_RETRY_BASE_DELAY,
+                    "Waiting for a VPN gateway: all are blocked or switching server",
+                )
+                return
+
         try:
             # Mark job as downloading
             update_download_job_status(job.id, "downloading")
@@ -209,7 +240,9 @@ class DownloadService:
                 return
 
             # Extract video info
-            video_info = extract_video_info(job.video_url, job_id=job.id)
+            video_info = extract_video_info(
+                job.video_url, job_id=job.id, gateway=gateway, raise_bot_check=True
+            )
             if video_info is None:
                 raise Exception(f"Failed to extract video info for {job.video_url}")
 
@@ -224,14 +257,25 @@ class DownloadService:
             if video_type_result in ["livestream", "premiere"]:
                 self._process_livestream_job(job, video_data)
             else:
-                self._process_regular_video_job(job, video_data, video_type_result)
+                self._process_regular_video_job(
+                    job, video_data, video_type_result, gateway
+                )
 
+            self._forget_bot_state(job.id)
             update_download_job_status(job.id, "completed")
             logger.info(
                 f"Successfully completed download job {job.id} for video: {job.video_title}"
             )
 
+        except BotCheckError as e:
+            if job.id in _cancel_requested:
+                self._forget_bot_state(job.id)
+                _mark_job_cancelled(job)
+            else:
+                self._handle_bot_check(job, e)
+
         except Exception as e:
+            self._forget_bot_state(job.id)
             if job.id in _cancel_requested:
                 _mark_job_cancelled(job)
                 logger.info(
@@ -243,6 +287,48 @@ class DownloadService:
                     f"Failed to process download job {job.id}: {error_message}"
                 )
                 update_download_job_status(job.id, "failed", error_message)
+
+    def _defer_job(self, job, delay, message):
+        """Put a job back in the queue as 'retrying', not to run for delay seconds."""
+        self._not_before[job.id] = time.time() + delay
+        update_download_job_status(job.id, "retrying", message)
+
+    def _forget_bot_state(self, job_id):
+        self._bot_first_blocked.pop(job_id, None)
+        self._bot_attempts.pop(job_id, None)
+        self._not_before.pop(job_id, None)
+
+    def _handle_bot_check(self, job, error):
+        """
+        Retry a job blocked by YouTube's bot check through another VPN server.
+
+        The blocked gateway has already been sent to switch server by the VPN
+        pool. The job is retried with a growing delay until
+        BOT_CHECK_RETRY_WINDOW has passed since its first block; without a VPN
+        pool there is nothing to switch, so the job fails straight away.
+        """
+        now = time.time()
+        first_blocked = self._bot_first_blocked.setdefault(job.id, now)
+        attempts = self._bot_attempts.get(job.id, 0) + 1
+        self._bot_attempts[job.id] = attempts
+
+        if not get_vpn_pool().enabled or now - first_blocked > BOT_CHECK_RETRY_WINDOW:
+            self._forget_bot_state(job.id)
+            message = f"{error} (gave up after {attempts} attempts)"
+            logger.error(f"Failed download job {job.id}: {message}")
+            update_download_job_status(job.id, "failed", message)
+            return
+
+        delay = min(BOT_CHECK_RETRY_BASE_DELAY * attempts, BOT_CHECK_RETRY_MAX_DELAY)
+        logger.warning(
+            f"Download job {job.id} blocked by YouTube bot check "
+            f"(attempt {attempts}), retrying through another VPN server in {delay}s"
+        )
+        self._defer_job(
+            job,
+            delay,
+            f"{error}; attempt {attempts}, retrying through another VPN server",
+        )
 
     def _check_existing_video(self, video_url):
         """Check if video already exists in database."""
@@ -293,13 +379,21 @@ class DownloadService:
         except Exception as e:
             raise Exception(f"Failed to process livestream job: {e}")
 
-    def _process_regular_video_job(self, job, video_data, video_type_result):
+    def _process_regular_video_job(
+        self, job, video_data, video_type_result, gateway=None
+    ):
         """Process a regular video download job."""
         try:
             file_name = job.video_url.split("=")[1]
 
             # Download video
-            download_result = download_video(job.video_url, file_name, job_id=job.id)
+            download_result = download_video(
+                job.video_url,
+                file_name,
+                job_id=job.id,
+                gateway=gateway,
+                raise_bot_check=True,
+            )
             if download_result != 0:
                 raise Exception(f"YT_DLP failed to download video {job.video_url}")
 
@@ -369,6 +463,8 @@ class DownloadService:
                     session.commit()
                     logger.info(f"Added new video entry for {job.video_title}")
 
+        except BotCheckError:
+            raise
         except Exception as e:
             raise Exception(f"Failed to process regular video job: {e}")
 
