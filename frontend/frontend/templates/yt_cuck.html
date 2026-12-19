@@ -1,214 +1,132 @@
-<!DOCTYPE html>
-<html lang="en">
-    <head>
-        <meta content="text/html;charset=utf-8" http-equiv="Content-Type">
-        <meta content="utf-8" http-equiv="encoding">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Youtube Cuck</title>
-        <meta name="description" content="Bootleg Garbagio Youtube">
-        <meta name="author" content="Repi Gamer">
-        <link rel="shortcut icon" href="/static/favicon.ico">
-        <link rel="stylesheet" href="/static/base.css">
-        <link rel="stylesheet" href="/static/yt_cuck.css">
-        {% for row in data[0] %}
-            <link rel="preload"
-                  as="video"
-                  href="/videos/{{ row['vid_path'] }}"
-                  type="video/mp4" />
-        {% endfor %}
-    </head>
-    <body>
-        <ul class="nav_bar">
-            <button class="hamburger" id="hamburger-menu">
-                <span></span>
-                <span></span>
-                <span></span>
-            </button>
-            <div class="nav-menu" id="nav-menu">
-                <li>
-                    <a {% if request.url.path.endswith('/') %}class="active"{% endif %}
-                       href="/">Home</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('shorts') %}class="active"{% endif %}
-                       href="/shorts">Shorts</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('most_recent_video') %}class="active"{% endif %}
-                       href="/most_recent_video">Continue</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('most_recent_videos') %}class="active"{% endif %}
-                       href="/most_recent_videos">History</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('subs') %}class="active"{% endif %}
-                       href="/subs">Subscriptions</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('playlist') %}class="active"{% endif %}
-                       href="/playlist">Playlists</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('downloads') %}class="active"{% endif %}
-                       href="/downloads">Downloads</a>
-                </li>
-                <li class="right">
-                    <a id="add">Add Channel</a>
-                </li>
-                {% if data[4] %}
-                    <li>
-                        <a id="rss_ref" class="active" onclick="refresh_rss()">Last Refresh - {{ data[2] }} -> {{ data[3] }}</a>
-                    </li>
-                {% else %}
-                    <li>
-                        <a id="rss_ref" onclick="refresh_rss()">Last Refresh - {{ data[2] }}</a>
-                    </li>
-                {% endif %}
-            </div>
-        </ul>
-        <!-- Search and Filter Controls -->
-        <div class="filter-controls">
-            <button class="filter-toggle-btn" id="filter-toggle">
-                <span class="filter-toggle-icon">🔍</span>
-                <span class="filter-toggle-text">Search & Filters</span>
-                <span class="filter-toggle-arrow">▼</span>
-            </button>
-            <div class="filter-content" id="filter-content">
-                <div class="search-section">
-                    <input type="text"
+{% extends "base.html" %}
+{% from "_video_card.html" import video_card %}
+{% set heading = page_heading if page_heading is defined else ('Shorts' if is_short else None) %}
+{% set toolbar = show_toolbar if show_toolbar is defined else not is_short %}
+{% block title %}
+    {% if heading %}
+        {{ heading }} | Youtube Cuck
+    {% else %}
+        Youtube Cuck
+    {% endif %}
+{% endblock %}
+{% block topbar_status %}
+    {% set refreshed = data[2].split(', ')[-1][:5] if data[2] and ', ' in data[2] else data[2] %}
+    <button class="refresh"
+            id="rss_ref"
+            type="button"
+            onclick="refresh_rss()"
+            title="Last checked {{ data[2] }}"
+            {% if data[4] %}aria-busy="true"{% endif %}>
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        {% if data[4] %}
+            <span class="refresh-label">Fetching new videos</span>
+            <strong>{{ data[3] }} left</strong>
+        {% else %}
+            <span class="refresh-label">Checked at</span>
+            <strong>{{ refreshed }}</strong>
+        {% endif %}
+    </button>
+{% endblock %}
+{% block content %}
+    <main class="page">
+        {% if heading %}
+            <header class="page-heading">
+                <h1>{{ heading }}</h1>
+            </header>
+        {% endif %}
+        {% if toolbar %}
+            <section class="toolbar" aria-label="Search and view options">
+                <div class="search" role="search">
+                    <label class="visually-hidden" for="search-input">Search videos</label>
+                    <input class="field"
+                           type="search"
                            id="search-input"
-                           placeholder="Search videos, descriptions, or channels..."
-                           value="{{ filters.search }}"
-                           class="search-input">
-                    <button id="search-btn" class="search-btn">Search</button>
-                    <button id="clear-search-btn" class="clear-btn">Clear</button>
+                           placeholder="Search videos and channels"
+                           value="{{ filters.search }}">
+                    <button class="btn" id="search-btn" type="button">Search</button>
+                    <button class="btn btn-quiet"
+                            id="clear-search-btn"
+                            type="button"
+                            {% if not filters.search %}hidden{% endif %}>Clear</button>
                 </div>
-                <div class="filter-section">
-                    <select id="sort-by" class="filter-select">
+                <div class="view-options">
+                    <label class="visually-hidden" for="sort-by">Sort by</label>
+                    <select class="field" id="sort-by">
                         <option value="downloaded_at"
-                                {% if filters.sort_by == 'downloaded_at' %}selected{% endif %}>
-                            Sort by Download Date
-                        </option>
+                                {% if filters.sort_by == 'downloaded_at' %}selected{% endif %}>Arrival</option>
                         <option value="pub_date"
-                                {% if filters.sort_by == 'pub_date' %}selected{% endif %}>Sort by Upload Date</option>
-                        <option value="title" {% if filters.sort_by == 'title' %}selected{% endif %}>Sort by Title</option>
-                        <option value="views" {% if filters.sort_by == 'views' %}selected{% endif %}>Sort by Views</option>
+                                {% if filters.sort_by == 'pub_date' %}selected{% endif %}>Upload date</option>
+                        <option value="title" {% if filters.sort_by == 'title' %}selected{% endif %}>Title</option>
+                        <option value="views" {% if filters.sort_by == 'views' %}selected{% endif %}>Views</option>
                     </select>
-                    <select id="sort-order" class="filter-select">
-                        <option value="desc" {% if filters.sort_order == 'desc' %}selected{% endif %}>Newest First</option>
-                        <option value="asc" {% if filters.sort_order == 'asc' %}selected{% endif %}>Oldest First</option>
+                    <label class="visually-hidden" for="sort-order">Order</label>
+                    <select class="field" id="sort-order">
+                        <option value="desc" {% if filters.sort_order == 'desc' %}selected{% endif %}>Newest first</option>
+                        <option value="asc" {% if filters.sort_order == 'asc' %}selected{% endif %}>Oldest first</option>
                     </select>
-                    <select id="filter-kept" class="filter-select">
-                        <option value="" {% if filters.filter_kept == '' %}selected{% endif %}>All Videos</option>
+                    <label class="visually-hidden" for="filter-kept">Kept videos</label>
+                    <select class="field" id="filter-kept">
+                        <option value="" {% if filters.filter_kept == '' %}selected{% endif %}>All videos</option>
                         <option value="true"
-                                {% if filters.filter_kept == 'true' %}selected{% endif %}>Kept Videos Only</option>
+                                {% if filters.filter_kept == 'true' %}selected{% endif %}>Kept only</option>
                         <option value="false"
-                                {% if filters.filter_kept == 'false' %}selected{% endif %}>
-                            Non-Kept Videos Only
-                        </option>
+                                {% if filters.filter_kept == 'false' %}selected{% endif %}>Not kept</option>
                     </select>
-                    <label class="checkbox-label">
+                    <label class="chip">
                         <input type="checkbox"
                                id="include-shorts"
                                {% if filters.include_shorts %}checked{% endif %}>
-                        Include Shorts
+                        Shorts
                     </label>
-                    <label class="checkbox-label">
+                    <label class="chip">
                         <input type="checkbox"
                                id="include-deleted"
                                {% if filters.include_deleted %}checked{% endif %}>
-                        Show Deleted Videos
+                        Removed videos
                     </label>
                 </div>
-            </div>
-        </div>
-        <div class="grid-container">
-            {% for row in data[0] %}
-                <div class="card{% if row['is_deleted'] %} deleted-video{% endif %}">
-                    <a href="/video/{{ row['id'] }}">
-                        <div class="center-div-video">
-                            <div style="background-size: cover;
-                                        background-position: center;
-                                        background-image: url('{{ row['thumb_path'] }}');
-                                        position: relative{% if row['is_deleted'] %};
-                                        opacity: 0.6{% endif %}">
-                                {% if loop.index <= 9 %}<div class="video-number">{{ loop.index }}</div>{% endif %}
-                                <div class="video-duration"
-                                     style="left: 10px;
-                                            {% if row['is_deleted'] %} background-color: #cc0000;
-                                            color: white;
-                                            {% endif %}">{{ row['size'] }}</div>
-                                {% if row['is_deleted'] %}
-                                    <div class="deleted-indicator"
-                                         style="position: absolute;
-                                                top: 5px;
-                                                right: 5px;
-                                                background: #cc0000;
-                                                color: white;
-                                                padding: 2px 6px;
-                                                font-size: 10px;
-                                                border-radius: 3px;
-                                                font-weight: bold">DELETED</div>
-                                {% endif %}
-                                <div class="progress-bar">
-                                    <div class="progress-fill"
-                                         style="width: {{ row['progress_percentage'] }}%"></div>
-                                </div>
-                            </div>
-                        </div>
-                    </a>
-                    <div class="content">
-                        <div class="center-div-title">
-                            <h3>{{ row['title'] }}</h3>
-                        </div>
-                        <div class="center-div">
-                            <p class="channel_name">
-                                {% set channel_avatar = channel_avatars.get(row['channel']) %}
-                                {% if channel_avatar %}
-                                    <img class="channel-avatar-sm"
-                                         src="/channel_avatars/{{ channel_avatar }}"
-                                         alt=""
-                                         onerror="this.remove()">
-                                {% endif %}
-                                <a class="channel_a" href="/channel/{{ row['channel'] }}">{{ row['channel'] }}</a>
-                            </p>
-                            <p class="views">{{ row['views'] }} views</p>
-                        </div>
+            </section>
+        {% endif %}
+        {% set rows = data[0] %}
+        {% set group_by_day = toolbar and filters.sort_by == 'downloaded_at' and filters.sort_order == 'desc' and not filters.search %}
+        {% if not rows %}
+            <section class="empty">
+                {% if empty_title is defined %}
+                    <h2>{{ empty_title }}</h2>
+                    <p>{{ empty_text }}</p>
+                {% elif filters.search %}
+                    <h2>Nothing matches “{{ filters.search }}”</h2>
+                    <p>Try fewer words, or search for the channel's name instead.</p>
+                {% elif is_short %}
+                    <h2>No shorts yet</h2>
+                    <p>Shorts from your channels show up here once they're downloaded.</p>
+                {% else %}
+                    <h2>No videos yet</h2>
+                    <p>Check for new videos to download the latest uploads from your channels.</p>
+                {% endif %}
+            </section>
+        {% elif group_by_day %}
+            {% for day, day_rows in rows|group_contiguous('arrival_group') %}
+                <section class="feed-group" aria-labelledby="day-{{ loop.index }}">
+                    <header class="feed-heading">
+                        <h2 id="day-{{ loop.index }}">{{ day }}</h2>
+                        <span class="count">{{ day_rows|length }} {{ 'video' if day_rows|length == 1 else 'videos' }}</span>
+                    </header>
+                    <div class="video-grid">
+                        {% for row in day_rows %}{{ video_card(row, channel_avatars) }}{% endfor %}
                     </div>
-                </div>
+                </section>
             {% endfor %}
-            <div id="myModal" class="modal">
-                <div class="modal-content">
-                    <span class="close">&times;</span>
-                    <form id="channel_form">
-                        <label for="channel_input" style="color:white;">Channel URL, ID, or @handle:</label>
-                        <input type="text"
-                               id="channel_input"
-                               name="channel_input"
-                               placeholder="https://youtube.com/c/channelname or UCxxxxxxx or @username">
-                        <br>
-                        <br>
-                        <button type="button" id="preview_btn">Preview Channel</button>
-                        <br>
-                        <br>
-                        <div id="channel_preview" style="display:none;">
-                            <h3 style="color:white;">Channel Preview</h3>
-                            <div id="preview_content"></div>
-                            <br>
-                            <button type="button" id="confirm_add_btn" style="display:none;">Add This Channel</button>
-                        </div>
-                    </form>
-                </div>
+        {% else %}
+            <div class="video-grid{% if is_short %} is-shorts{% endif %}">
+                {% for row in rows %}{{ video_card(row, channel_avatars) }}{% endfor %}
             </div>
-        </div>
-        <div style="padding-top: 15px;"></div>
+        {% endif %}
         {% include 'pagination.html' %}
-        <script src="/static/add_channel_modal.js"></script>
-        <script src="/static/refresh_rss.js"></script>
-        <script src="/static/keyboard_controls.js"></script>
-        <script src="/static/hamburger_menu.js"></script>
-        <script src="/static/video_filters.js"></script>
-        <script src="/static/mobile_filter_toggle.js"></script>
-    </body>
-</html>
+    </main>
+{% endblock %}
+{% block scripts %}
+    {% if toolbar %}<script src="/static/video_filters.js"></script>{% endif %}
+{% endblock %}

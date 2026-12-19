@@ -1,0 +1,32 @@
+{# Add-to-playlist dialog; opened by openPlaylistModal(videoId) in playlist_modal.js #}
+<div id="playlistModal"
+     class="modal"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="playlist-title">
+    <div class="modal-content">
+        <button class="close"
+                id="closePlaylistModal"
+                type="button"
+                aria-label="Close">&times;</button>
+        <h2 id="playlist-title">Add to playlist</h2>
+        <p class="hint">Videos in a playlist are kept, so they won't be removed.</p>
+        <section class="modal-section">
+            <div id="playlist-list"></div>
+        </section>
+        <section class="modal-section">
+            <h3>New playlist</h3>
+            <form id="create_playlist_form" class="form-row">
+                <label class="visually-hidden" for="new_playlist_name">Playlist name</label>
+                <input class="field"
+                       type="text"
+                       id="new_playlist_name"
+                       name="playlist_name"
+                       placeholder="Playlist name"
+                       autocomplete="off">
+                <button class="btn btn-primary" type="submit">Create and add</button>
+            </form>
+        </section>
+    </div>
+</div>
+<script src="/static/playlist_modal.js"></script>

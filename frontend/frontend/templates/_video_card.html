@@ -1,0 +1,85 @@
+{#
+    One video in a grid. `row` comes from utils.prepare_for_template.
+    Removed videos stay visible (greyed) so a channel's history reads whole.
+#}
+{#
+    actions: None, "channel" (add to playlist, or download a removed video),
+    or "playlist" (remove from the playlist being viewed).
+#}
+{% macro video_card(row, channel_avatars, actions=None) %}
+    {% set gone = row['is_deleted'] %}
+    <article class="video{% if gone %} is-gone{% endif %}">
+        <a class="video-thumb"
+           href="/video/{{ row['id'] }}"
+           tabindex="-1"
+           aria-hidden="true">
+            <img src="{{ row['thumb_path'] }}"
+                 alt=""
+                 loading="lazy"
+                 decoding="async"
+                 onerror="this.remove()">
+            {% if gone %}
+                <span class="video-tag is-removed">Removed</span>
+            {% elif row['is_upcoming_live'] %}
+                <span class="video-tag">Upcoming live</span>
+            {% endif %}
+            {% if row['size'] and not gone %}<span class="video-duration">{{ row['size'] }}</span>{% endif %}
+            {% if row['progress_percentage'] %}
+                <span class="video-watched"><span style="width: {{ [row['progress_percentage'], 100]|min }}%"></span></span>
+            {% endif %}
+        </a>
+        {% if not gone and not row['is_upcoming_live'] %}
+            <button class="keep-btn"
+                    type="button"
+                    data-video-id="{{ row['id'] }}"
+                    aria-pressed="{{ 'true' if row['keep'] else 'false' }}"
+                    aria-label="{{ 'Stop keeping this video' if row['keep'] else 'Keep this video' }}"
+                    title="Keep"
+                    onclick="toggleKeep(this)">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M4 2.5h8v11L8 10.5l-4 3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                </svg>
+            </button>
+        {% endif %}
+        <h3 class="video-title">
+            <a href="/video/{{ row['id'] }}">{{ row['title'] }}</a>
+        </h3>
+        <a class="video-channel" href="/channel/{{ row['channel'] }}">
+            {% set avatar = channel_avatars.get(row['channel']) if channel_avatars else None %}
+            {% if avatar %}
+                <img class="avatar"
+                     src="/channel_avatars/{{ avatar }}"
+                     alt=""
+                     loading="lazy"
+                     onerror="this.remove()">
+            {% endif %}
+            <span>{{ row['channel'] }}</span>
+        </a>
+        <p class="video-meta">
+            <span>{{ row['views'] }} views</span>
+            {% if row['shelf_life'] %}
+                <span class="shelf-life{% if row['keep'] %} is-kept{% elif row['shelf_life_urgent'] %} is-urgent{% endif %}">{{ row['shelf_life'] }}</span>
+            {% endif %}
+        </p>
+        {% if actions == "channel" %}
+            <div class="video-actions">
+                {% if gone %}
+                    <button class="btn btn-quiet"
+                            type="button"
+                            onclick="queueDownload(this, {{ row['id'] }})">Download again</button>
+                {% else %}
+                    <button class="btn btn-quiet"
+                            type="button"
+                            onclick="openPlaylistModal({{ row['id'] }}, this)">Add to playlist</button>
+                {% endif %}
+            </div>
+        {% elif actions == "playlist" %}
+            <div class="video-actions">
+                <button class="btn btn-quiet"
+                        type="button"
+                        data-video-url="{{ row['vid_url'] }}"
+                        onclick="removeFromPlaylist(this)">Remove from playlist</button>
+            </div>
+        {% endif %}
+    </article>
+{% endmacro %}

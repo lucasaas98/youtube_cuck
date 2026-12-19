@@ -477,6 +477,54 @@ def get_channel_cards():
         return []
 
 
+def get_channel_card(channel_name):
+    """One channel's card (name, avatar, description, video count), or None."""
+    return next(
+        (card for card in get_channel_cards() if card["name"] == channel_name), None
+    )
+
+
+def get_playlist_summaries():
+    """
+    Every playlist with its video count and the thumbnail of its first video.
+
+    :return: List of dicts with name, video_count and cover (thumbnail path)
+    """
+    try:
+        with session_scope() as session:
+            counts = dict(
+                session.query(PlaylistVideo.playlist_name, func.count(PlaylistVideo.id))
+                .group_by(PlaylistVideo.playlist_name)
+                .all()
+            )
+            first_ids = dict(
+                session.query(PlaylistVideo.playlist_name, func.min(PlaylistVideo.id))
+                .group_by(PlaylistVideo.playlist_name)
+                .all()
+            )
+            covers = {}
+            if first_ids:
+                rows = (
+                    session.query(PlaylistVideo.playlist_name, YoutubeVideo.thumb_path)
+                    .join(YoutubeVideo, PlaylistVideo.vid_url == YoutubeVideo.vid_url)
+                    .filter(PlaylistVideo.id.in_(first_ids.values()))
+                    .all()
+                )
+                covers = {name: thumb for name, thumb in rows if thumb}
+            playlists = session.query(Playlist).order_by(Playlist.name).all()
+            return [
+                {
+                    "name": playlist.name,
+                    "video_count": counts.get(playlist.name, 0),
+                    "cover": covers.get(playlist.name),
+                }
+                for playlist in playlists
+            ]
+    except Exception as error:
+        logger.warn("Failed to summarise playlists", error)
+        return []
+
+
 def get_channel_avatar_map():
     try:
         with session_scope() as session:

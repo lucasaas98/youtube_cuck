@@ -25,14 +25,14 @@ document.addEventListener("DOMContentLoaded", function () {
         } else if (sortBy === "views") {
             // For view count sorting
             sortOrderSelect.innerHTML = `
-                <option value="desc">Most Views</option>
-                <option value="asc">Least Views</option>
+                <option value="desc">Most viewed</option>
+                <option value="asc">Least viewed</option>
             `;
         } else {
             // For date-based sorting (downloaded_at, pub_date)
             sortOrderSelect.innerHTML = `
-                <option value="desc">Newest First</option>
-                <option value="asc">Oldest First</option>
+                <option value="desc">Newest first</option>
+                <option value="asc">Oldest first</option>
             `;
         }
 

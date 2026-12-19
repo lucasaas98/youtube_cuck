@@ -97,12 +97,75 @@ def format_video_size(video):
     return str(datetime.timedelta(seconds=video.size)) if video.size else ""
 
 
+# Mirrors REMOVAL_DELAY in backend/backend/constants.py: unkept videos are
+# deleted this long after their publication date.
+REMOVAL_DELAY = 86400 * 4 * 3
+
+
+def shelf_life(video, now=None, ignore_keep=False):
+    """
+    Describe how long a downloaded video stays before automatic removal.
+
+    :return: Tuple of (label, is_urgent); label is None when it does not apply
+    """
+    if video.keep and not ignore_keep:
+        return "Kept", False
+    if video.vid_path in (None, "NA") or not video.pub_date:
+        return None, False
+    now = now or datetime.datetime.now().timestamp()
+    days = int((video.pub_date + REMOVAL_DELAY - now) // 86400)
+    if days < 0:
+        return "Leaving soon", True
+    if days == 0:
+        return "Leaves today", True
+    if days == 1:
+        return "Leaves tomorrow", True
+    return f"Leaves in {days} days", False
+
+
+def arrival_group(timestamp, today=None):
+    """Name the day a video arrived, relative to today, for feed grouping."""
+    if not timestamp:
+        return "Earlier"
+    today = today or datetime.date.today()
+    day = datetime.date.fromtimestamp(timestamp)
+    delta = (today - day).days
+    if delta <= 0:
+        return "Today"
+    if delta == 1:
+        return "Yesterday"
+    if delta < 7:
+        return day.strftime("%A")
+    if delta < 14:
+        return "Last week"
+    return "Earlier"
+
+
+def group_contiguous(rows, key):
+    """
+    Split already-ordered rows into runs that share the same key, in order.
+
+    Unlike Jinja's groupby this keeps the original order of the groups, so a
+    feed sorted by arrival stays Today, Yesterday, ... rather than alphabetical.
+
+    :return: List of (key value, rows) tuples
+    """
+    groups = []
+    for row in rows:
+        if groups and groups[-1][0] == row[key]:
+            groups[-1][1].append(row)
+        else:
+            groups.append((row[key], [row]))
+    return groups
+
+
 @log_decorator
 def prepare_for_template(video, main_page=False):
     is_live_without_video = video.vid_path == "NA" and video.livestream
     is_deleted = video.vid_path == "NA" and not video.livestream
 
     vid_thumb_path = video.thumb_path if video.thumb_path else "NA"
+    shelf_life_label, shelf_life_urgent = shelf_life(video)
 
     thumb_path = (
         "/thumbnails/" + vid_thumb_path
@@ -124,6 +187,13 @@ def prepare_for_template(video, main_page=False):
         "progress_percentage": progress_percentage(video),
         "size": format_video_size(video) if not is_deleted else "DELETED",
         "is_deleted": is_deleted,
+        "is_upcoming_live": is_live_without_video,
+        "keep": bool(video.keep),
+        "shelf_life": shelf_life_label,
+        "shelf_life_urgent": shelf_life_urgent,
+        "arrival_group": arrival_group(
+            video.downloaded_at or video.inserted_at or video.pub_date
+        ),
     }
 
 
@@ -150,6 +220,9 @@ def prepare_for_watch(video):
         "is_short": video.short,
         "keep": video.keep,
         "video_id": video.id,
+        "is_downloaded": video.vid_path not in (None, "NA"),
+        "poster": "/thumbnails/" + video.thumb_path if video.thumb_path else "",
+        "shelf_life": shelf_life(video, ignore_keep=True)[0],
     }
 
 
@@ -383,6 +456,20 @@ def get_download_stats():
     except Exception as e:
         logger.error(f"Error getting download stats: {e}")
         return {"job_stats": {}, "service_status": {}}
+
+
+@log_decorator
+def get_vpn_status():
+    """State of the backend's VPN gateways, or None when unavailable."""
+    try:
+        response = requests.get(
+            f"http://{BACKEND_URL}:{BACKEND_PORT}/api/vpn/status", timeout=10
+        )
+        if response.status_code == 200:
+            return response.json()
+    except Exception as e:
+        logger.error(f"Error getting VPN status: {e}")
+    return None
 
 
 @log_decorator

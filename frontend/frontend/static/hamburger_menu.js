@@ -1,4 +1,4 @@
-// Ultra-fast minimalist hamburger menu - zero animations, maximum performance
+// Small-screen navigation: the menu button toggles the nav list open.
 document.addEventListener("DOMContentLoaded", function () {
     const hamburger = document.getElementById("hamburger-menu");
     const navMenu = document.getElementById("nav-menu");
@@ -7,56 +7,41 @@ document.addEventListener("DOMContentLoaded", function () {
         return;
     }
 
-    // Instant toggle - no animations
-    function toggleMenu() {
-        const isOpen = hamburger.classList.contains("active");
-
-        if (isOpen) {
-            hamburger.classList.remove("active");
-            navMenu.classList.remove("active");
-            navMenu.style.display = "none";
-        } else {
-            hamburger.classList.add("active");
-            navMenu.classList.add("active");
-            navMenu.style.display = "flex";
-        }
+    function setOpen(open) {
+        hamburger.classList.toggle("active", open);
+        navMenu.classList.toggle("active", open);
+        hamburger.setAttribute("aria-expanded", String(open));
     }
 
-    // Click to toggle
+    function isOpen() {
+        return hamburger.classList.contains("active");
+    }
+
     hamburger.addEventListener("click", function (event) {
         event.stopPropagation();
-        toggleMenu();
+        setOpen(!isOpen());
     });
 
-    // Close when clicking outside
     document.addEventListener("click", function (event) {
         if (
+            isOpen() &&
             !hamburger.contains(event.target) &&
-            !navMenu.contains(event.target) &&
-            hamburger.classList.contains("active")
+            !navMenu.contains(event.target)
         ) {
-            toggleMenu();
+            setOpen(false);
         }
     });
 
-    // Close when clicking nav links
-    navMenu.addEventListener("click", function (event) {
-        if (event.target.tagName === "A") {
-            toggleMenu();
-        }
-    });
-
-    // Close on escape key
     document.addEventListener("keydown", function (event) {
-        if (event.key === "Escape" && hamburger.classList.contains("active")) {
-            toggleMenu();
+        if (event.key === "Escape" && isOpen()) {
+            setOpen(false);
+            hamburger.focus();
         }
     });
 
-    // Close menu on window resize to desktop
     window.addEventListener("resize", function () {
-        if (window.innerWidth > 768 && hamburger.classList.contains("active")) {
-            toggleMenu();
+        if (window.innerWidth > 860 && isOpen()) {
+            setOpen(false);
         }
     });
 });

@@ -1,102 +1,87 @@
-<!DOCTYPE html>
-<html lang="en">
-    <head>
-        <meta content="text/html;charset=utf-8" http-equiv="Content-Type">
-        <meta content="utf-8" http-equiv="encoding">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Youtube Cuck</title>
-        <meta name="description" content="Bootleg Garbagio Youtube">
-        <meta name="author" content="Repi Gamer">
-        <link rel="shortcut icon" href="/static/favicon.ico">
-        <link rel="stylesheet" href="/static/cuck_subs.css">
-    </head>
-    <body>
-        <ul class="nav_bar">
-            <button class="hamburger" id="hamburger-menu">
-                <span></span>
-                <span></span>
-                <span></span>
-            </button>
-            <div class="nav-menu" id="nav-menu">
-                <li>
-                    <a {% if request.url.path.endswith('/') %}class="active"{% endif %}
-                       href="/">Home</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('shorts') %}class="active"{% endif %}
-                       href="/shorts">Shorts</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('most_recent_video') %}class="active"{% endif %}
-                       href="/most_recent_video">Continue</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('most_recent_videos') %}class="active"{% endif %}
-                       href="/most_recent_videos">History</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('subs') %}class="active"{% endif %}
-                       href="/subs">Subscriptions</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('playlist') %}class="active"{% endif %}
-                       href="/playlist">Playlists</a>
-                </li>
-                <li>
-                    <a {% if request.url.path.endswith('downloads') %}class="active"{% endif %}
-                       href="/downloads">Downloads</a>
-                </li>
-                <li class="right">
-                    <a id="add">Add Channel</a>
-                </li>
-            </div>
-        </ul>
-        <div class="subs-grid">
-            {% for channel in data %}
-                <a class="channel-card" href="/channel/{{ channel.name }}">
-                    <div class="channel-avatar">
-                        <span class="avatar-letter">{{ channel.name[:1]|upper }}</span>
-                        {% if channel.avatar_path %}
-                            <img src="/channel_avatars/{{ channel.avatar_path }}"
-                                 alt=""
-                                 onerror="this.remove()">
-                        {% endif %}
-                    </div>
-                    <div class="channel-info">
-                        <h3 class="channel-card-name">{{ channel.name }}</h3>
-                        <p class="channel-card-meta">{{ channel.video_count }} videos</p>
-                        {% if channel.description %}<p class="channel-card-desc">{{ channel.description }}</p>{% endif %}
-                    </div>
-                </a>
-            {% endfor %}
-        </div>
-        <div class="grid-container">
-            <div id="myModal" class="modal">
-                <div class="modal-content">
-                    <span class="close">&times;</span>
-                    <form id="channel_form">
-                        <label for="channel_input" style="color:white;">Channel URL, ID, or @handle:</label>
-                        <input type="text"
-                               id="channel_input"
-                               name="channel_input"
-                               placeholder="https://youtube.com/c/channelname or UCxxxxxxx or @username">
-                        <br>
-                        <br>
-                        <button type="button" id="preview_btn">Preview Channel</button>
-                        <br>
-                        <br>
-                        <div id="channel_preview" style="display:none;">
-                            <h3 style="color:white;">Channel Preview</h3>
-                            <div id="preview_content"></div>
-                            <br>
-                            <button type="button" id="confirm_add_btn" style="display:none;">Add This Channel</button>
-                        </div>
-                    </form>
+{% extends "base.html" %}
+{% block title %}Subscriptions | Youtube Cuck{% endblock %}
+{% block content %}
+    <main class="page">
+        <header class="page-heading">
+            <h1>Subscriptions</h1>
+            <p class="lede">{{ channels|length }} {{ 'channel' if channels|length == 1 else 'channels' }}</p>
+        </header>
+        {% if channels %}
+            <div class="toolbar">
+                <div class="search" role="search">
+                    <label class="visually-hidden" for="channel-filter">Find a channel</label>
+                    <input class="field"
+                           type="search"
+                           id="channel-filter"
+                           placeholder="Find a channel"
+                           autocomplete="off">
                 </div>
             </div>
-        </div>
-        <script src="/static/add_channel_modal.js"></script>
-        <script src="/static/keyboard_controls.js"></script>
-        <script src="/static/hamburger_menu.js"></script>
-    </body>
-</html>
+            <div class="directory">
+                {% for initial, group in channels|group_contiguous('initial') %}
+                    <section class="directory-group" aria-label="{{ initial }}">
+                        <h2 class="directory-letter" aria-hidden="true">{{ initial }}</h2>
+                        <ul class="directory-list">
+                            {% for channel in group %}
+                                <li data-name="{{ channel.name|lower }}">
+                                    <a class="channel-row" href="/channel/{{ channel.name }}">
+                                        {% if channel.avatar_path %}
+                                            <img class="avatar"
+                                                 src="/channel_avatars/{{ channel.avatar_path }}"
+                                                 alt=""
+                                                 loading="lazy"
+                                                 onerror="this.style.visibility='hidden'">
+                                        {% else %}
+                                            <span class="avatar"></span>
+                                        {% endif %}
+                                        <span class="channel-row-text">
+                                            <span class="channel-row-name">{{ channel.name }}</span>
+                                            <span class="channel-row-meta">
+                                                {% if channel.video_count %}
+                                                    {{ channel.video_count }} {{ 'video' if channel.video_count == 1 else 'videos' }}
+                                                {% else %}
+                                                    No videos right now
+                                                {% endif %}
+                                            </span>
+                                        </span>
+                                    </a>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </section>
+                {% endfor %}
+                <p class="empty" id="channel-filter-empty" hidden>No channel matches that name.</p>
+            </div>
+        {% else %}
+            <section class="empty">
+                <h2>No channels yet</h2>
+                <p>Add a channel to start downloading its new uploads.</p>
+            </section>
+        {% endif %}
+    </main>
+{% endblock %}
+{% block scripts %}
+    <script>
+        (function() {
+            var input = document.getElementById("channel-filter");
+            if (!input) return;
+            var groups = document.querySelectorAll(".directory-group");
+            var empty = document.getElementById("channel-filter-empty");
+            input.addEventListener("input", function() {
+                var query = input.value.trim().toLowerCase();
+                var shown = 0;
+                groups.forEach(function(group) {
+                    var visible = 0;
+                    group.querySelectorAll("li").forEach(function(item) {
+                        var match = !query || item.dataset.name.includes(query);
+                        item.hidden = !match;
+                        if (match) visible++;
+                    });
+                    group.hidden = visible === 0;
+                    shown += visible;
+                });
+                empty.hidden = shown !== 0;
+            });
+        })();
+    </script>
+{% endblock %}

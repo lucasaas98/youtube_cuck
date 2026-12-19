@@ -19,10 +19,12 @@ from frontend.repo import (
     delete_playlist,
     get_all_playlists,
     get_channel_avatar_map,
+    get_channel_card,
     get_channel_cards,
     get_channel_videos,
     get_filtered_videos,
     get_playlist_by_name,
+    get_playlist_summaries,
     get_playlist_videos,
     get_recent_shorts,
     get_recent_videos,
@@ -44,6 +46,8 @@ from frontend.utils import (
     get_per_page,
     get_queue_size,
     get_rss_feed,
+    get_vpn_status,
+    group_contiguous,
     keep_video_request,
     log_decorator,
     prepare_for_template,
@@ -72,6 +76,7 @@ def timestamp_to_datetime(timestamp):
 
 
 templates.env.filters["timestamp_to_datetime"] = timestamp_to_datetime
+templates.env.filters["group_contiguous"] = group_contiguous
 
 
 def default_video_filters(include_shorts: bool = True) -> dict[str, str | bool]:
@@ -311,7 +316,12 @@ async def video_watch(request: Request, identifier: str):
 
     return templates.TemplateResponse(
         "cuck_video.html",
-        {"request": request, "data": data, "length": len(data["description"])},
+        {
+            "request": request,
+            "data": data,
+            "length": len(data["description"]),
+            "channel_avatar": get_channel_avatar_map().get(data["channel_name"]),
+        },
     )
 
 
@@ -324,39 +334,16 @@ async def push_to_watch(request: Request, key: str):
 
     return templates.TemplateResponse(
         "cuck_video.html",
-        {"request": request, "data": data, "length": len(data["description"])},
-    )
-
-
-@log_decorator
-@app.get("/channel/{channel_name}", response_class=HTMLResponse)
-async def channel_video_watch(request: Request, channel_name: str):
-    per_page = get_per_page(request)
-    videos, total_count = get_channel_videos(channel_name, 0, items_per_page=per_page)
-    pagination = calculate_pagination(0, total_count, items_per_page=per_page)
-    page_range = get_pagination_range(0, pagination.total_pages)
-
-    data = [
-        channel_name,
-        [prepare_for_template(video) for video in videos],
-    ]
-
-    return templates.TemplateResponse(
-        "cuck_channel.html",
         {
             "request": request,
             "data": data,
-            "pagination": pagination,
-            "page_range": page_range,
-            "base_url": f"/channel/{channel_name}",
-            "current_params": default_current_params(per_page=per_page),
+            "length": len(data["description"]),
+            "channel_avatar": get_channel_avatar_map().get(data["channel_name"]),
         },
     )
 
 
-@log_decorator
-@app.get("/channel/{channel_name}/page/{page}", response_class=HTMLResponse)
-async def channel_video_page(request: Request, channel_name: str, page: int):
+def render_channel(request: Request, channel_name: str, page: int):
     per_page = get_per_page(request)
     videos, total_count = get_channel_videos(
         channel_name, page, items_per_page=per_page
@@ -364,22 +351,31 @@ async def channel_video_page(request: Request, channel_name: str, page: int):
     pagination = calculate_pagination(page, total_count, items_per_page=per_page)
     page_range = get_pagination_range(page, pagination.total_pages)
 
-    data = [
-        channel_name,
-        [prepare_for_template(video) for video in videos],
-    ]
-
     return templates.TemplateResponse(
         "cuck_channel.html",
         {
             "request": request,
-            "data": data,
+            "channel_name": channel_name,
+            "channel": get_channel_card(channel_name),
+            "videos": [prepare_for_template(video) for video in videos],
             "pagination": pagination,
             "page_range": page_range,
             "base_url": f"/channel/{channel_name}",
             "current_params": default_current_params(per_page=per_page),
         },
     )
+
+
+@log_decorator
+@app.get("/channel/{channel_name}", response_class=HTMLResponse)
+async def channel_video_watch(request: Request, channel_name: str):
+    return render_channel(request, channel_name, 0)
+
+
+@log_decorator
+@app.get("/channel/{channel_name}/page/{page}", response_class=HTMLResponse)
+async def channel_video_page(request: Request, channel_name: str, page: int):
+    return render_channel(request, channel_name, page)
 
 
 @log_decorator
@@ -402,12 +398,13 @@ async def shorts_page(request: Request, page: int):
     )
 
     return templates.TemplateResponse(
-        "yt_cuck_page.html",
+        "yt_cuck.html",
         {
             "request": request,
             "channel_avatars": get_channel_avatar_map(),
             "data": data,
             "is_short": True,
+            "filters": default_video_filters(),
             "pagination": pagination,
             "page_range": page_range,
             "base_url": "/shorts",
@@ -419,10 +416,14 @@ async def shorts_page(request: Request, page: int):
 @log_decorator
 @app.get("/subs", response_class=HTMLResponse)
 async def get_subs(request: Request):
-    data = get_channel_cards()
+    channels = get_channel_cards()
+    for channel in channels:
+        first = (channel["name"] or "#")[:1].upper()
+        channel["initial"] = first if first.isalpha() else "#"
+    channels.sort(key=lambda channel: (channel["initial"], channel["name"].lower()))
 
     return templates.TemplateResponse(
-        "cuck_subs.html", {"request": request, "data": data}
+        "cuck_subs.html", {"request": request, "channels": channels}
     )
 
 
@@ -564,7 +565,14 @@ async def most_recent_video_watch(request: Request):
             data = prepare_for_watch(video)
             return templates.TemplateResponse(
                 "cuck_video.html",
-                {"request": request, "data": data, "length": len(data["description"])},
+                {
+                    "request": request,
+                    "data": data,
+                    "length": len(data["description"]),
+                    "channel_avatar": get_channel_avatar_map().get(
+                        data["channel_name"]
+                    ),
+                },
             )
 
     # Fallback to home page if no recent video
@@ -575,6 +583,10 @@ async def most_recent_video_watch(request: Request):
             "channel_avatars": get_channel_avatar_map(),
             "data": ([], 0, "", 0, False),
             "is_short": False,
+            "page_heading": "Continue",
+            "show_toolbar": False,
+            "empty_title": "Nothing to continue yet",
+            "empty_text": "Start a video and it will wait for you here, at the point you stopped.",
             "pagination": calculate_pagination(0, 0),
             "page_range": [],
             "filters": default_video_filters(),
@@ -616,6 +628,10 @@ async def most_recent_videos_page(request: Request):
             "channel_avatars": get_channel_avatar_map(),
             "data": data,
             "is_short": False,
+            "page_heading": "History",
+            "show_toolbar": False,
+            "empty_title": "Nothing watched yet",
+            "empty_text": "Videos you start watching are listed here, most recent first.",
             "pagination": pagination,
             "page_range": page_range,
             "filters": default_video_filters(),
@@ -697,75 +713,22 @@ async def get_playlists_api():
 @log_decorator
 @app.get("/playlist", response_class=HTMLResponse)
 async def get_playlists(request: Request):
-    playlists = get_all_playlists()
-    data = [(playlist.name, playlist.id) for playlist in playlists]
     return templates.TemplateResponse(
-        "cuck_playlist.html", {"request": request, "data": data}
+        "cuck_playlist.html",
+        {"request": request, "playlists": get_playlist_summaries()},
     )
 
 
-@log_decorator
-@app.get("/playlist/{playlist_name}", response_class=HTMLResponse)
-async def get_playlist_videos_page(request: Request, playlist_name: str):
-    playlist = get_playlist_by_name(playlist_name)
-    if not playlist:
+def render_playlist(request: Request, playlist_name: str, page: int):
+    if not get_playlist_by_name(playlist_name):
         return templates.TemplateResponse(
             "cuck_playlist.html",
-            {"request": request, "data": [], "error": "Playlist not found"},
-        )
-
-    per_page = get_per_page(request)
-    videos, total_count = get_playlist_videos(playlist_name, 0, items_per_page=per_page)
-    pagination = calculate_pagination(0, total_count, items_per_page=per_page)
-    page_range = get_pagination_range(0, pagination.total_pages)
-
-    video_data = []
-    for playlist_video, youtube_video in videos:
-        # Format view count
-        views_formatted = ""
-        if youtube_video.views:
-            views_count = youtube_video.views
-            if views_count >= 1000000:
-                views_formatted = f"{views_count / 1000000:.1f}M"
-            elif views_count >= 1000:
-                views_formatted = f"{views_count / 1000:.1f}K"
-            else:
-                views_formatted = str(views_count)
-
-        video_data.append(
             {
-                "id": youtube_video.id,  # Internal ID for watch URL
-                "title": playlist_video.title,
-                "vid_url": playlist_video.vid_url,
-                "vid_path": playlist_video.vid_path,
-                "thumb_path": youtube_video.thumb_path,
-                "channel": youtube_video.channel,
-                "views": views_formatted,
-                "pub_date": youtube_video.pub_date,
-            }
-        )
-
-    return templates.TemplateResponse(
-        "cuck_playlist_videos.html",
-        {
-            "request": request,
-            "playlist_name": playlist_name,
-            "videos": video_data,
-            "pagination": pagination,
-            "page_range": page_range,
-            "current_params": default_current_params(per_page=per_page),
-        },
-    )
-
-
-@log_decorator
-@app.get("/playlist/{playlist_name}/page/{page}", response_class=HTMLResponse)
-async def get_playlist_videos_page_num(request: Request, playlist_name: str, page: int):
-    playlist = get_playlist_by_name(playlist_name)
-    if not playlist:
-        return templates.TemplateResponse(
-            "cuck_playlist.html",
-            {"request": request, "data": [], "error": "Playlist not found"},
+                "request": request,
+                "playlists": get_playlist_summaries(),
+                "error": f"There's no playlist called “{playlist_name}”.",
+            },
+            status_code=404,
         )
 
     per_page = get_per_page(request)
@@ -775,44 +738,31 @@ async def get_playlist_videos_page_num(request: Request, playlist_name: str, pag
     pagination = calculate_pagination(page, total_count, items_per_page=per_page)
     page_range = get_pagination_range(page, pagination.total_pages)
 
-    video_data = []
-    for playlist_video, youtube_video in videos:
-        # Format view count
-        views_formatted = ""
-        if youtube_video.views:
-            views_count = youtube_video.views
-            if views_count >= 1000000:
-                views_formatted = f"{views_count / 1000000:.1f}M"
-            elif views_count >= 1000:
-                views_formatted = f"{views_count / 1000:.1f}K"
-            else:
-                views_formatted = str(views_count)
-
-        video_data.append(
-            {
-                "id": youtube_video.id,  # Internal ID for watch URL
-                "title": playlist_video.title,
-                "vid_url": playlist_video.vid_url,
-                "vid_path": playlist_video.vid_path,
-                "thumb_path": youtube_video.thumb_path,
-                "channel": youtube_video.channel,
-                "views": views_formatted,
-                "pub_date": youtube_video.pub_date,
-            }
-        )
-
     return templates.TemplateResponse(
         "cuck_playlist_videos.html",
         {
             "request": request,
             "playlist_name": playlist_name,
-            "videos": video_data,
+            "videos": [prepare_for_template(video) for _, video in videos],
+            "channel_avatars": get_channel_avatar_map(),
             "pagination": pagination,
-            "current_params": default_current_params(per_page=per_page),
             "page_range": page_range,
             "base_url": f"/playlist/{playlist_name}",
+            "current_params": default_current_params(per_page=per_page),
         },
     )
+
+
+@log_decorator
+@app.get("/playlist/{playlist_name}", response_class=HTMLResponse)
+async def get_playlist_videos_page(request: Request, playlist_name: str):
+    return render_playlist(request, playlist_name, 0)
+
+
+@log_decorator
+@app.get("/playlist/{playlist_name}/page/{page}", response_class=HTMLResponse)
+async def get_playlist_videos_page_num(request: Request, playlist_name: str, page: int):
+    return render_playlist(request, playlist_name, page)
 
 
 @log_decorator
@@ -906,6 +856,7 @@ async def downloads_page(request: Request, page: int = 0, status: str = None):
                 "pagination": pagination,
                 "pagination_range": pagination_range,
                 "stats": stats_data,
+                "vpn": get_vpn_status(),
                 "current_status": status,
                 "status_options": [
                     "pending",

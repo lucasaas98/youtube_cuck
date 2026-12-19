@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>
+            {% block title %}Youtube Cuck{% endblock %}
+        </title>
+        <meta name="description" content="Bootleg Garbagio Youtube">
+        <link rel="shortcut icon" href="/static/favicon.ico">
+        <link rel="preload"
+              href="/static/fonts/bricolage.woff2"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="preload"
+              href="/static/fonts/atkinson-next.woff2"
+              as="font"
+              type="font/woff2"
+              crossorigin>
+        <link rel="stylesheet" href="/static/app.css">
+        {% block head %}{% endblock %}
+    </head>
+    <body>
+        {% set path = request.url.path %}
+        {% set nav_items = [
+                    ("/", "Home", path == "/" or path.startswith("/page/")),
+                    ("/shorts", "Shorts", path.startswith("/shorts")),
+                    ("/most_recent_video", "Continue", path == "/most_recent_video"),
+                    ("/most_recent_videos", "History", path == "/most_recent_videos"),
+                    ("/subs", "Subscriptions", path == "/subs" or path.startswith("/channel/")),
+                    ("/playlist", "Playlists", path.startswith("/playlist")),
+                    ("/downloads", "Downloads", path.startswith("/downloads")),
+                ] %}
+        <header class="topbar nav_bar">
+            <a class="wordmark" href="/">Youtube Cuck</a>
+            <nav aria-label="Main">
+                <ul class="nav-menu" id="nav-menu">
+                    {% for href, label, current in nav_items %}
+                        <li>
+                            <a href="{{ href }}" {% if current %}aria-current="page"{% endif %}>{{ label }}</a>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </nav>
+            <div class="topbar-actions">
+                {% block topbar_status %}{% endblock %}
+                <button class="btn btn-quiet" id="add" type="button" aria-haspopup="dialog">
+                    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+                    </svg>
+                    <span class="add-label">Add channel</span>
+                </button>
+                <button class="hamburger"
+                        id="hamburger-menu"
+                        type="button"
+                        aria-label="Menu"
+                        aria-controls="nav-menu"
+                        aria-expanded="false">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+        </header>
+        <div id="myModal"
+             class="modal"
+             role="dialog"
+             aria-modal="true"
+             aria-labelledby="add-channel-title">
+            <div class="modal-content">
+                <button class="close" type="button" aria-label="Close">&times;</button>
+                <h2 id="add-channel-title">Add a channel</h2>
+                <p class="hint">Paste a channel link, its ID, or its @handle. You'll see a preview before anything is added.</p>
+                <form id="channel_form" onsubmit="return false;">
+                    <label class="visually-hidden" for="channel_input">Channel link, ID or @handle</label>
+                    <div class="form-row">
+                        <input class="field"
+                               type="text"
+                               id="channel_input"
+                               name="channel_input"
+                               placeholder="youtube.com/@handle or UCxxxxxxxx"
+                               autocomplete="off">
+                        <button class="btn" type="button" id="preview_btn">Preview Channel</button>
+                    </div>
+                    <div id="channel_preview" style="display:none;">
+                        <div id="preview_content"></div>
+                        <button class="btn btn-primary"
+                                type="button"
+                                id="confirm_add_btn"
+                                style="display:none">Add This Channel</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        {% block content %}{% endblock %}
+        <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+        <script src="/static/app.js"></script>
+        <script src="/static/hamburger_menu.js"></script>
+        <script src="/static/add_channel_modal.js"></script>
+        {% block scripts %}{% endblock %}
+    </body>
+</html>

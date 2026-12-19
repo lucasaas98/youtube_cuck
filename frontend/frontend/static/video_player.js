@@ -10,7 +10,26 @@ window.onload = function () {
     // Setup auto-scroll on play functionality
     setupAutoScrollOnPlay();
 
+    var PLAYER_KEYS = [32, 37, 38, 39, 40, 70, 74, 75, 76];
+
     window.onkeydown = function (gfg) {
+        // Leave typing, modifier shortcuts and other controls alone
+        var target = gfg.target;
+        var tag = target && target.tagName;
+        if (
+            gfg.ctrlKey ||
+            gfg.metaKey ||
+            gfg.altKey ||
+            PLAYER_KEYS.indexOf(gfg.keyCode) === -1 ||
+            tag === "INPUT" ||
+            tag === "TEXTAREA" ||
+            tag === "SELECT" ||
+            (target && target.isContentEditable) ||
+            document.querySelector(".modal[style*='block']") ||
+            ((tag === "BUTTON" || tag === "A") && gfg.keyCode === 32)
+        ) {
+            return;
+        }
         gfg.preventDefault();
         handleKeyPress(gfg);
     };

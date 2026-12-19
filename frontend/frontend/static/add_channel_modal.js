@@ -40,7 +40,7 @@ previewBtn.onclick = function () {
     var channelInputValue = channelInput.value.trim();
 
     if (!channelInputValue) {
-        alert("Please enter a channel URL, ID, or handle");
+        channelInput.focus();
         return;
     }
 
@@ -62,20 +62,20 @@ previewBtn.onclick = function () {
                 currentChannelData = response.channel_info;
                 displayChannelPreview(currentChannelData);
             } else {
-                alert("Error: " + response.error);
+                showToast(response.error || "Couldn't find that channel.", "error");
             }
         } else {
             var errorResponse = JSON.parse(request.responseText);
-            alert(
-                "Error: " +
-                    (errorResponse.error || "Failed to preview channel"),
+            showToast(
+                errorResponse.error || "Couldn't find that channel.",
+                "error",
             );
         }
     };
     request.onerror = function () {
         previewBtn.disabled = false;
         previewBtn.textContent = "Preview Channel";
-        alert("Network error, please try again");
+        showToast("Couldn't reach the server. Try again.", "error");
     };
     request.send(formData);
 };
@@ -172,7 +172,7 @@ function displayChannelPreview(channelData) {
 
 confirmAddBtn.onclick = function () {
     if (!currentChannelData) {
-        alert("No channel data available");
+        showToast("Preview the channel first.", "error");
         return;
     }
 
@@ -195,23 +195,23 @@ confirmAddBtn.onclick = function () {
         if (request.status == 200) {
             var response = JSON.parse(request.responseText);
             if (response.success) {
-                alert("Channel added successfully!");
+                showToast("Channel added. Its videos arrive with the next check.");
                 modal.style.display = "none";
                 resetModal();
                 // Reload the page to show the new channel
                 window.location.reload();
             } else {
-                alert("Error: " + response.error);
+                showToast(response.error || "Couldn't add the channel.", "error");
             }
         } else {
             var errorResponse = JSON.parse(request.responseText);
-            alert("Error: " + (errorResponse.error || "Failed to add channel"));
+            showToast(errorResponse.error || "Couldn't add the channel.", "error");
         }
     };
     request.onerror = function () {
         confirmAddBtn.disabled = false;
         confirmAddBtn.textContent = "Add This Channel";
-        alert("Network error, please try again");
+        showToast("Couldn't reach the server. Try again.", "error");
     };
     request.send(formData);
 };
