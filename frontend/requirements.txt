@@ -5,12 +5,11 @@ Flask
 SQLAlchemy
 mysql-connector-python
 python-dotenv
-jinja2==3.1.6
+jinja2
 uvicorn
 fastapi
-starlette==0.45.2
 python-multipart
-black==25.1.0
+black==26.10.1
 isort==6.0.1
 djlint==1.36.4
 flake8==7.3.0

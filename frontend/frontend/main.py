@@ -167,6 +167,7 @@ async def index(request: Request):
     )
 
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -208,6 +209,7 @@ async def get_shorts(request: Request):
     )
 
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -285,6 +287,7 @@ async def next_page(page, request: Request):
     )
 
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -315,6 +318,7 @@ async def video_watch(request: Request, identifier: str):
     data = prepare_for_watch(video)
 
     return templates.TemplateResponse(
+        request,
         "cuck_video.html",
         {
             "request": request,
@@ -333,6 +337,7 @@ async def push_to_watch(request: Request, key: str):
     data = prepare_for_watch(video)
 
     return templates.TemplateResponse(
+        request,
         "cuck_video.html",
         {
             "request": request,
@@ -352,6 +357,7 @@ def render_channel(request: Request, channel_name: str, page: int):
     page_range = get_pagination_range(page, pagination.total_pages)
 
     return templates.TemplateResponse(
+        request,
         "cuck_channel.html",
         {
             "request": request,
@@ -398,6 +404,7 @@ async def shorts_page(request: Request, page: int):
     )
 
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -423,7 +430,7 @@ async def get_subs(request: Request):
     channels.sort(key=lambda channel: (channel["initial"], channel["name"].lower()))
 
     return templates.TemplateResponse(
-        "cuck_subs.html", {"request": request, "channels": channels}
+        request, "cuck_subs.html", {"request": request, "channels": channels}
     )
 
 
@@ -564,6 +571,7 @@ async def most_recent_video_watch(request: Request):
         if video:
             data = prepare_for_watch(video)
             return templates.TemplateResponse(
+                request,
                 "cuck_video.html",
                 {
                     "request": request,
@@ -577,6 +585,7 @@ async def most_recent_video_watch(request: Request):
 
     # Fallback to home page if no recent video
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -622,6 +631,7 @@ async def most_recent_videos_page(request: Request):
     )
 
     return templates.TemplateResponse(
+        request,
         "yt_cuck.html",
         {
             "request": request,
@@ -714,6 +724,7 @@ async def get_playlists_api():
 @app.get("/playlist", response_class=HTMLResponse)
 async def get_playlists(request: Request):
     return templates.TemplateResponse(
+        request,
         "cuck_playlist.html",
         {"request": request, "playlists": get_playlist_summaries()},
     )
@@ -722,6 +733,7 @@ async def get_playlists(request: Request):
 def render_playlist(request: Request, playlist_name: str, page: int):
     if not get_playlist_by_name(playlist_name):
         return templates.TemplateResponse(
+            request,
             "cuck_playlist.html",
             {
                 "request": request,
@@ -739,6 +751,7 @@ def render_playlist(request: Request, playlist_name: str, page: int):
     page_range = get_pagination_range(page, pagination.total_pages)
 
     return templates.TemplateResponse(
+        request,
         "cuck_playlist_videos.html",
         {
             "request": request,
@@ -849,6 +862,7 @@ async def downloads_page(request: Request, page: int = 0, status: str = None):
         ]
 
         return templates.TemplateResponse(
+            request,
             "downloads.html",
             {
                 "request": request,
@@ -871,6 +885,7 @@ async def downloads_page(request: Request, page: int = 0, status: str = None):
     except Exception as e:
         logger.error(f"Error in downloads page: {e}")
         return templates.TemplateResponse(
+            request,
             "downloads.html",
             {
                 "request": request,
