@@ -21,7 +21,7 @@
 ## Gotchas
 
 - Do not invent a pytest/unittest command: no test runner, test config, or test files are present.
-- `docker-compose.prod_vpn.yml` is ignored and absent in a clean checkout; avoid `prod_vpn` Make targets unless that file is supplied externally.
+- `docker-compose.prod_vpn.yml` is tracked but reads its credentials (`OPENVPN_USER`, `OPENVPN_PASSWORD`, `GLUETUN_API_KEY`, `MYSQL_ROOT_PASSWORD`) from a gitignored repo-root `.env`; copy `.env.example` and fill it before any `prod_vpn` target. Never commit credentials to the compose file.
 - yt-dlp proxies through a pool of gluetun gateways when `VPN_GATEWAYS` (and `GLUETUN_API_KEY`, for server rotation) are set; see `backend/backend/vpn_pool.py`. Unset, the pool is disabled and downloads run without `--proxy`. YouTube "not a bot" errors rotate the gateway and re-queue the job as `retrying` (window in `constants.py`).
 - Some README details are stale; trust executable sources first. Current retention thresholds live in `backend/backend/constants.py`, and playlist code exists despite the README saying it is future work.
 - Fresh migrations can need `DATA_FOLDER/subscription_manager` and network access because the channel backfill migration reads the OPML file and fetches YouTube RSS data.
