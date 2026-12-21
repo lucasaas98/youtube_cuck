@@ -6,7 +6,6 @@
             <div class="viewer{% if data['is_short'] %} shorts{% endif %}">
                 <video id="video_player"
                        controls
-                       preload="metadata"
                        {% if data['poster'] %}poster="{{ data['poster'] }}"{% endif %}>
                     <source src="../videos/{{ data['vid_path'] }}" type="video/mp4">
                     This browser can't play MP4 video.
