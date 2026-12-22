@@ -33,6 +33,14 @@ BLOCKED_COOLDOWN = 30 * 60
 # How long to wait for a reconnected gateway to report a new public IP.
 ROTATION_TIMEOUT = 180
 ROTATION_POLL_INTERVAL = 3
+# gluetun's own public IP lookup often fails right after a reconnect, leaving
+# its IP empty; then the IP is asked for through the gateway's proxy instead.
+# The firewall in gluetun drops traffic while the tunnel is down, so this can
+# never report the host's own IP.
+IP_ECHO_URLS = (
+    "https://www.cloudflare.com/cdn-cgi/trace",
+    "https://api.ipify.org",
+)
 
 BOT_CHECK_MARKERS = (
     "confirm you're not a bot",
@@ -167,9 +175,30 @@ class VpnPool:
             "PUT", f"{gateway.control_url}/v1/vpn/status", json={"status": status}
         )
 
-    def _fetch_public_ip(self, gateway):
+    def _fetch_public_ip(self, gateway, fallback=True):
         data = self._control("GET", f"{gateway.control_url}/v1/publicip/ip")
-        return data.get("public_ip") or None
+        ip = data.get("public_ip") or None
+        if ip or not fallback:
+            return ip
+        return self._fetch_public_ip_via_proxy(gateway)
+
+    def _fetch_public_ip_via_proxy(self, gateway):
+        proxies = {"http": gateway.proxy_url, "https": gateway.proxy_url}
+        for url in IP_ECHO_URLS:
+            try:
+                response = self._http.get(url, proxies=proxies, timeout=5)
+                response.raise_for_status()
+            except requests.RequestException:
+                continue
+            text = response.text.strip()
+            if "ip=" in text:
+                lines = dict(
+                    line.split("=", 1) for line in text.splitlines() if "=" in line
+                )
+                text = lines.get("ip", "")
+            if text and len(text) <= 45 and " " not in text:
+                return text
+        return None
 
     def _rotate(self, gateway):
         old_ip = gateway.public_ip
@@ -210,7 +239,11 @@ class VpnPool:
             if gateway.rotating:
                 continue
             try:
-                gateway.public_ip = self._fetch_public_ip(gateway)
+                # Ask through the proxy only when no IP is known yet, so the
+                # status page does not hit the IP echo services on every load
+                gateway.public_ip = self._fetch_public_ip(gateway, fallback=False) or (
+                    gateway.public_ip or self._fetch_public_ip_via_proxy(gateway)
+                )
             except requests.RequestException as error:
                 logger.warning(f"Could not read public IP of {gateway.host}: {error}")
 
