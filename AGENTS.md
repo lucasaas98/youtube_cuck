@@ -3,7 +3,7 @@
 ## Commands that matter
 
 - Run Make targets from the repo root; they encode the required `cd`, venv, env-file, and compose-file details.
-- Setup/CI order is `make deps && make check-formatting && make lint`. CI only runs those commands on Python 3.10.12; no tests, typecheck, or build run in CI.
+- Setup/CI order is `make deps && make check-formatting && make lint`. CI only runs those commands on Python 3.12 (same as the Docker images); no tests, typecheck, or build run in CI.
 - `make deps` creates separate virtualenvs in `backend/.venv` and `frontend/.venv`; dependencies come from separate `requirements.txt` files and there are no lockfiles.
 - Dev flow: `make create-data`, `make run-dev-db`, then `make run-dev-backend` on port 11014 and `make run-dev-frontend` on port 11013. `make run-dev-db` starts MySQL, sleeps 10 seconds, then runs Alembic with `ENV_FILE=.dev.env`.
 - Formatting is `make format`; check-only formatting is `make check-formatting` using Black, isort, and djlint with `--profile=jinja`. Lint is `make lint` using flake8 with different ignore sets for backend/frontend.
