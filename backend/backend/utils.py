@@ -39,7 +39,7 @@ from backend.repo import (
     update_rss_date,
     update_view_count,
 )
-from backend.vpn_pool import get_vpn_pool, is_bot_check
+from backend.vpn_pool import get_vpn_pool, is_bot_check, is_gateway_down
 
 logger = logging.getLogger(__name__)
 logger.setLevel(_logging.INFO)
@@ -74,6 +74,26 @@ class BotCheckError(Exception):
         self.gateway = gateway
 
 
+class GatewayDownError(BotCheckError):
+    """The VPN gateway had no connectivity; the job should use another one."""
+
+
+def _raise_if_gateway_failed(stderr, action, gateway):
+    """
+    Raise when yt-dlp failed because of its VPN gateway, not of the video.
+
+    :param stderr: yt-dlp stderr text
+    :param action: What was being done, for the error message
+    :param gateway: VpnGateway used, if any
+    """
+    if is_bot_check(stderr):
+        raise BotCheckError(f"YouTube bot check while {action}{_via(gateway)}", gateway)
+    if gateway is not None and is_gateway_down(stderr):
+        raise GatewayDownError(
+            f"VPN gateway not responding while {action}{_via(gateway)}", gateway
+        )
+
+
 def _run_ytdlp(args, job_id=None, gateway=None):
     """
     Run yt-dlp through a VPN gateway and report the outcome to the pool.
@@ -87,15 +107,20 @@ def _run_ytdlp(args, job_id=None, gateway=None):
     :return: Tuple of (returncode, stdout bytes, stderr text, gateway used)
     """
     pool = get_vpn_pool()
+    acquired = None
     if gateway is None and pool.enabled:
-        gateway = pool.acquire()
+        gateway = acquired = pool.acquire()
 
     command = [YTDLP_BIN]
     if gateway is not None:
         command += ["--proxy", gateway.proxy_url]
     command += args
 
-    returncode, stdout, stderr = _run_tracked(command, job_id)
+    try:
+        returncode, stdout, stderr = _run_tracked(command, job_id)
+    finally:
+        if acquired is not None:
+            pool.release(acquired)
     stderr_text = stderr.decode(errors="replace")
 
     if gateway is not None:
@@ -103,6 +128,8 @@ def _run_ytdlp(args, job_id=None, gateway=None):
             pool.report_success(gateway)
         elif is_bot_check(stderr_text):
             pool.report_blocked(gateway)
+        elif is_gateway_down(stderr_text):
+            pool.report_unreachable(gateway)
 
     return returncode, stdout, stderr_text, gateway
 
@@ -217,15 +244,15 @@ def get_rss_data():
     return all_channels
 
 
-def fetch_feed(url):
+def fetch_with_retries(url):
     """
-    Download and parse an RSS feed, retrying when the request fails.
+    Download a small file, such as a feed or thumbnail, retrying on failure.
 
     With a VPN pool, each retry goes through another gateway. Without one, the
     proxy set in the environment applies, if any.
 
-    :param url: The URL of the feed
-    :return: The parsed feed
+    :param url: The URL to download
+    :return: The content, as bytes
     :raises requests.RequestException: When every attempt failed
     """
     pool = get_vpn_pool()
@@ -240,7 +267,7 @@ def fetch_feed(url):
             response.raise_for_status()
             if gateway:
                 pool.report_feed_result(gateway, success=True)
-            return feedparser.parse(response.content)
+            return response.content
         except requests.RequestException:
             if gateway:
                 tried.append(gateway)
@@ -314,7 +341,7 @@ def get_channel_data(channel):
     :rtype: tuple
     """
     channel_data = list()
-    video_feed = fetch_feed(channel.xmlUrl)
+    video_feed = feedparser.parse(fetch_with_retries(channel.xmlUrl))
 
     for entry in video_feed["entries"]:
         thumbnail = entry["media_thumbnail"]
@@ -440,7 +467,7 @@ def extract_video_info(video_url, job_id=None, gateway=None, raise_bot_check=Fal
     :param video_url: The URL of the YouTube video
     :param job_id: Download job id, used to register the process for cancellation
     :param gateway: VpnGateway to run through, or None to pick one from the pool
-    :param raise_bot_check: Raise BotCheckError when YouTube asks to sign in
+    :param raise_bot_check: Raise BotCheckError when the gateway is blocked or down
     :return: The extracted video information dict, or None on failure
     """
     args = [
@@ -461,11 +488,8 @@ def extract_video_info(video_url, job_id=None, gateway=None, raise_bot_check=Fal
             f"Failed to extract video info for {video_url}"
             f"{_via(gateway)}: {stderr[-500:]}"
         )
-        if raise_bot_check and is_bot_check(stderr):
-            raise BotCheckError(
-                f"YouTube bot check while extracting {video_url}{_via(gateway)}",
-                gateway,
-            )
+        if raise_bot_check:
+            _raise_if_gateway_failed(stderr, f"extracting {video_url}", gateway)
         return None
 
     try:
@@ -575,9 +599,9 @@ def confirm_video_name(filename):
 
 @log_decorator
 def download_thumbnail(url, filename):
-    r = requests.get(url)
+    content = fetch_with_retries(url)
     with open(f"{DATA_FOLDER}/thumbnails/{filename}", "wb") as f:
-        f.write(r.content)
+        f.write(content)
 
 
 @log_decorator
@@ -680,7 +704,7 @@ def download_video(url, filename, job_id=None, gateway=None, raise_bot_check=Fal
     :param filename: File name (without extension) to download to
     :param job_id: Download job id, used to register the process for cancellation
     :param gateway: VpnGateway to run through, or None to pick one from the pool
-    :param raise_bot_check: Raise BotCheckError when YouTube asks to sign in
+    :param raise_bot_check: Raise BotCheckError when the gateway is blocked or down
     :return: yt-dlp exit code (0 on success)
     """
     args = [
@@ -711,11 +735,8 @@ def download_video(url, filename, job_id=None, gateway=None, raise_bot_check=Fal
             f"Failed to fetch new video {filename} at {url} with yt-dlp"
             f"{_via(gateway)}: {stderr[-500:]}"
         )
-        if raise_bot_check and is_bot_check(stderr):
-            raise BotCheckError(
-                f"YouTube bot check while downloading {url}{_via(gateway)}",
-                gateway,
-            )
+        if raise_bot_check:
+            _raise_if_gateway_failed(stderr, f"downloading {url}", gateway)
     return returncode
 
 

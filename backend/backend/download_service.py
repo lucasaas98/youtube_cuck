@@ -9,6 +9,7 @@ from backend.constants import (
     BOT_CHECK_RETRY_BASE_DELAY,
     BOT_CHECK_RETRY_MAX_DELAY,
     BOT_CHECK_RETRY_WINDOW,
+    MAX_CONCURRENT_DOWNLOADS,
 )
 from backend.engine import session_scope
 from backend.logging import logging
@@ -56,7 +57,7 @@ def _mark_job_cancelled(job):
 
 
 class DownloadService:
-    def __init__(self, max_concurrent_downloads=1):
+    def __init__(self, max_concurrent_downloads=MAX_CONCURRENT_DOWNLOADS):
         """
         Initialize the download service.
 
@@ -116,12 +117,14 @@ class DownloadService:
                             logger.error(f"Job {job_id} completed with error: {e}")
 
                 for job_id in completed_jobs:
-                    if job_id in self.active_downloads:
-                        del self.active_downloads[job_id]
+                    if self.active_downloads.pop(job_id, None):
                         logger.info(f"Cleaned up completed job {job_id}")
 
                 # Check if we can start more downloads
-                active_count = len(self.active_downloads)
+                # Taken before reading the queue: a job just submitted, or just
+                # finished, may still be listed there with its old status
+                active_job_ids = set(self.active_downloads)
+                active_count = len(active_job_ids)
                 available_slots = self.max_concurrent_downloads - active_count
 
                 logger.info(
@@ -149,7 +152,8 @@ class DownloadService:
                 all_jobs = [
                     job
                     for job in pending_jobs + retry_jobs
-                    if self._not_before.get(job.id, 0) <= now
+                    if job.id not in active_job_ids
+                    and self._not_before.get(job.id, 0) <= now
                 ]
                 jobs_to_process = sorted(
                     all_jobs, key=lambda job: (-job.priority, job.created_at)
@@ -190,9 +194,8 @@ class DownloadService:
         finally:
             _cancel_requested.discard(job.id)
             # Ensure this job is removed from active downloads
-            if job.id in self.active_downloads:
+            if self.active_downloads.pop(job.id, None):
                 logger.info(f"Force cleaning up job {job.id} from active downloads")
-                del self.active_downloads[job.id]
 
     def _process_download_job(self, job):
         """
@@ -288,6 +291,10 @@ class DownloadService:
                 )
                 update_download_job_status(job.id, "failed", error_message)
 
+        finally:
+            if gateway is not None:
+                vpn_pool.release(gateway)
+
     def _defer_job(self, job, delay, message):
         """Put a job back in the queue as 'retrying', not to run for delay seconds."""
         self._not_before[job.id] = time.time() + delay
@@ -300,10 +307,10 @@ class DownloadService:
 
     def _handle_bot_check(self, job, error):
         """
-        Retry a job blocked by YouTube's bot check through another VPN server.
+        Retry a job through another VPN server after its gateway failed.
 
-        The blocked gateway has already been sent to switch server by the VPN
-        pool. The job is retried with a growing delay until
+        The VPN pool has already sent a gateway blocked by YouTube to switch
+        server, or set aside one that is down. The job is retried with a growing delay until
         BOT_CHECK_RETRY_WINDOW has passed since its first block; without a VPN
         pool there is nothing to switch, so the job fails straight away.
         """
@@ -321,8 +328,8 @@ class DownloadService:
 
         delay = min(BOT_CHECK_RETRY_BASE_DELAY * attempts, BOT_CHECK_RETRY_MAX_DELAY)
         logger.warning(
-            f"Download job {job.id} blocked by YouTube bot check "
-            f"(attempt {attempts}), retrying through another VPN server in {delay}s"
+            f"Download job {job.id}: {error} (attempt {attempts}), "
+            f"retrying through another VPN server in {delay}s"
         )
         self._defer_job(
             job,

@@ -9,6 +9,10 @@ RSS_FETCH_ATTEMPTS = 3
 RSS_FETCH_TIMEOUT = (5, 10)
 RSS_RETRY_DELAY = 1
 
+# Downloads run in parallel, each through its own VPN gateway when possible, so
+# a long video or a slow gateway doesn't hold up the whole queue.
+MAX_CONCURRENT_DOWNLOADS = 2
+
 # Download jobs blocked by YouTube's bot check are retried through other VPN
 # gateways, with a growing delay, for up to this long before being failed.
 BOT_CHECK_RETRY_WINDOW = 12 * 3600

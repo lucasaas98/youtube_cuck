@@ -30,6 +30,9 @@ CONTROL_PORT = 8000
 # How long a blocked gateway is skipped when it cannot be rotated (no API key,
 # or the rotation failed).
 BLOCKED_COOLDOWN = 30 * 60
+# How long a gateway whose tunnel is down is skipped. gluetun reconnects by
+# itself, so it only needs time.
+UNREACHABLE_COOLDOWN = 5 * 60
 # How long to wait for a reconnected gateway to report a new public IP.
 ROTATION_TIMEOUT = 180
 ROTATION_POLL_INTERVAL = 3
@@ -50,6 +53,24 @@ BOT_CHECK_MARKERS = (
     "http error 403: forbidden",
     "http error 429: too many requests",
 )
+
+# yt-dlp errors when the gateway has no working tunnel
+GATEWAY_DOWN_MARKERS = (
+    "unable to connect to proxy",
+    "tunnel connection failed",
+    "timed out",
+)
+
+
+def is_gateway_down(text):
+    """
+    Tell whether yt-dlp output means the VPN gateway has no connectivity.
+
+    :param text: yt-dlp stderr text
+    :return: True when the error comes from the gateway and not from YouTube
+    """
+    lowered = text.lower()
+    return any(marker in lowered for marker in GATEWAY_DOWN_MARKERS)
 
 
 def is_bot_check(text):
@@ -72,6 +93,7 @@ class VpnGateway:
         self.rotating = False
         self.blocked_until = 0
         self.last_used = 0
+        self.in_use = 0
         self.last_success = 0
         self.last_block = 0
         self.successes = 0
@@ -117,8 +139,9 @@ class VpnPool:
         """
         Pick the gateway to use for the next yt-dlp run.
 
-        Prefers gateways whose last outcome was a success, then the least
-        recently used one, so load spreads across healthy exit IPs.
+        Prefers gateways no other run is using, then those whose last outcome
+        was a success, then the least recently used one, so load spreads across
+        healthy exit IPs. Pass the gateway to release() when done with it.
 
         :return: A VpnGateway, or None when every gateway is blocked or rotating
         """
@@ -129,10 +152,20 @@ class VpnPool:
                 return None
             gateway = min(
                 candidates,
-                key=lambda gw: (gw.last_block > gw.last_success, gw.last_used),
+                key=lambda gw: (
+                    gw.in_use,
+                    gw.last_block > gw.last_success,
+                    gw.last_used,
+                ),
             )
             gateway.last_used = now
+            gateway.in_use += 1
             return gateway
+
+    def release(self, gateway):
+        """Mark a run started with acquire() as finished."""
+        with self._lock:
+            gateway.in_use -= 1
 
     def start_feed_refresh(self):
         """Forget past feed failures, giving every gateway a new chance."""
@@ -175,6 +208,17 @@ class VpnPool:
         with self._lock:
             gateway.successes += 1
             gateway.last_success = time.time()
+
+    def report_unreachable(self, gateway):
+        """Skip a gateway for a while because its tunnel is down."""
+        with self._lock:
+            if gateway.rotating:
+                return
+            gateway.blocked_until = time.time() + UNREACHABLE_COOLDOWN
+        logger.warning(
+            f"VPN gateway {gateway.host} is not responding; "
+            f"skipping it for {UNREACHABLE_COOLDOWN}s"
+        )
 
     def report_blocked(self, gateway):
         """
