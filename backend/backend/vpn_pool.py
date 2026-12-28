@@ -1,5 +1,5 @@
 """
-Pool of gluetun VPN gateways used as HTTP proxies for yt-dlp.
+Pool of gluetun VPN gateways used as HTTP proxies for yt-dlp and RSS feeds.
 
 YouTube blocks some VPN exit IPs with a "Sign in to confirm you're not a bot"
 check. Each gateway is a gluetun container exposing its HTTP proxy (port 8888)
@@ -77,6 +77,10 @@ class VpnGateway:
         self.successes = 0
         self.blocks = 0
         self.rotations = 0
+        # Kept apart from the download stats: YouTube can block an IP for
+        # videos while still serving it RSS feeds
+        self.feed_failures = 0
+        self.feed_last_used = 0
 
     def available(self, now):
         return not self.rotating and self.blocked_until <= now
@@ -129,6 +133,43 @@ class VpnPool:
             )
             gateway.last_used = now
             return gateway
+
+    def start_feed_refresh(self):
+        """Forget past feed failures, giving every gateway a new chance."""
+        with self._lock:
+            for gateway in self.gateways:
+                gateway.feed_failures = 0
+
+    def acquire_for_feed(self, tried=()):
+        """
+        Pick the gateway to fetch an RSS feed through.
+
+        Prefers gateways not yet tried for this feed, then available ones, then
+        those with the fewest feed failures in a row, then the least recently
+        used one.
+
+        :param tried: Gateways that already failed for this feed
+        :return: A VpnGateway, or None when the pool is disabled
+        """
+        now = time.time()
+        with self._lock:
+            if not self.gateways:
+                return None
+            gateway = min(
+                self.gateways,
+                key=lambda gw: (
+                    gw in tried,
+                    not gw.available(now),
+                    gw.feed_failures,
+                    gw.feed_last_used,
+                ),
+            )
+            gateway.feed_last_used = now
+            return gateway
+
+    def report_feed_result(self, gateway, success):
+        with self._lock:
+            gateway.feed_failures = 0 if success else gateway.feed_failures + 1
 
     def report_success(self, gateway):
         with self._lock:

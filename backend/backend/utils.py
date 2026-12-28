@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from glob import glob
 from subprocess import DEVNULL, PIPE, Popen, check_output
-from time import time
+from time import sleep, time
 
 import dateutil.parser as date_parser
 import feedparser
@@ -17,7 +17,13 @@ import opml
 import requests
 import yt_dlp
 
-from backend.constants import DELAY, REMOVAL_DELAY
+from backend.constants import (
+    DELAY,
+    REMOVAL_DELAY,
+    RSS_FETCH_ATTEMPTS,
+    RSS_FETCH_TIMEOUT,
+    RSS_RETRY_DELAY,
+)
 from backend.engine import session_scope
 from backend.env_vars import DATA_FOLDER
 from backend.logging import logging
@@ -170,23 +176,78 @@ def get_rss_data():
     """
     Parse the OPML file containing YouTube channel subscriptions and fetch channel data.
 
+    A channel whose feed can't be fetched keeps the data from the last refresh.
+
     :return: A dictionary containing channel names as keys and their video data as values.
     :rtype: dict
+    :raises RuntimeError: When no channel at all could be fetched
     """
-    data = open(f"{DATA_FOLDER}/subscription_manager", "r")
-    nested = opml.parse(data)
+    with open(f"{DATA_FOLDER}/subscription_manager", "r") as data:
+        nested = opml.parse(data)
     all_channels = dict()
+    failed_channels = []
+    get_vpn_pool().start_feed_refresh()
 
     with ThreadPoolExecutor(max_workers=8) as rss_executor:
         futures = [
-            rss_executor.submit(get_channel_data, channel) for channel in nested[0]
+            (channel.title, rss_executor.submit(get_channel_data, channel))
+            for channel in nested[0]
         ]
 
-    for future in futures:
-        channel_data, channel_name = future.result()
-        all_channels[channel_name] = channel_data
+    for title, future in futures:
+        try:
+            channel_data, channel_name = future.result()
+            all_channels[channel_name] = channel_data
+        except Exception as error:
+            logger.warning(f"Failed to refresh RSS feed of {title}: {error!r}")
+            failed_channels.append(title)
 
+    if failed_channels:
+        if len(failed_channels) == len(futures):
+            raise RuntimeError("Failed to refresh the RSS feed of every channel")
+
+        previous_data = json.loads(get_json() or "{}")
+        for title in failed_channels:
+            if title in previous_data:
+                all_channels.setdefault(title, previous_data[title])
+
+    logger.info(
+        f"Refreshed {len(futures) - len(failed_channels)} of {len(futures)} RSS feeds"
+    )
     return all_channels
+
+
+def fetch_feed(url):
+    """
+    Download and parse an RSS feed, retrying when the request fails.
+
+    With a VPN pool, each retry goes through another gateway. Without one, the
+    proxy set in the environment applies, if any.
+
+    :param url: The URL of the feed
+    :return: The parsed feed
+    :raises requests.RequestException: When every attempt failed
+    """
+    pool = get_vpn_pool()
+    tried = []
+    for attempt in range(1, RSS_FETCH_ATTEMPTS + 1):
+        gateway = pool.acquire_for_feed(tried)
+        proxies = None
+        if gateway:
+            proxies = {"http": gateway.proxy_url, "https": gateway.proxy_url}
+        try:
+            response = requests.get(url, timeout=RSS_FETCH_TIMEOUT, proxies=proxies)
+            response.raise_for_status()
+            if gateway:
+                pool.report_feed_result(gateway, success=True)
+            return feedparser.parse(response.content)
+        except requests.RequestException:
+            if gateway:
+                tried.append(gateway)
+                pool.report_feed_result(gateway, success=False)
+            if attempt == RSS_FETCH_ATTEMPTS:
+                raise
+            sleep(RSS_RETRY_DELAY * attempt)
 
 
 @log_decorator
@@ -232,9 +293,11 @@ def get_rss_feed():
     date = datetime.now()
     date_str = datetime.strftime(date, "%d/%m/%Y, %H:%M:%S GMT")
     logger.info(f"[{date_str}] Getting RSS feed!")
-    update_rss_date(date_str)
     new_json = get_rss_data()
     update_json(new_json)
+    # Only now is the refresh done; a failed one must not look like it worked
+    finished_at = datetime.strftime(datetime.now(), "%d/%m/%Y, %H:%M:%S GMT")
+    update_rss_date(finished_at)
     thread = threading.Thread(target=get_video)
     thread.start()
     return thread
@@ -251,7 +314,7 @@ def get_channel_data(channel):
     :rtype: tuple
     """
     channel_data = list()
-    video_feed = feedparser.parse(channel.xmlUrl)
+    video_feed = fetch_feed(channel.xmlUrl)
 
     for entry in video_feed["entries"]:
         thumbnail = entry["media_thumbnail"]

@@ -119,7 +119,8 @@ def update_json(json_data):
                 data[0].rss_feed_json = json.dumps(json_data)
             session.commit()
     except Exception as error:
-        logger.error("Failed to update json_data table", error)
+        logger.error(f"Failed to update json_data table: {error}")
+        raise
 
 
 def insert_json(json_data):
@@ -128,7 +129,8 @@ def insert_json(json_data):
             session.add(JsonData(rss_feed_json=json_data))
             session.commit()
     except Exception as error:
-        logger.error("Failed to insert jsondata into JsonData table", error)
+        logger.error(f"Failed to insert jsondata into JsonData table: {error}")
+        raise
 
 
 def get_downloaded_video_urls():
