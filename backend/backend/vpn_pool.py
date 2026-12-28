@@ -42,15 +42,19 @@ IP_ECHO_URLS = (
     "https://api.ipify.org",
 )
 
+# Besides the sign-in wall, YouTube also blocks an exit IP by serving the video
+# info and then refusing the video data (403), or by rate limiting it (429).
 BOT_CHECK_MARKERS = (
     "confirm you're not a bot",
     "confirm you’re not a bot",
+    "http error 403: forbidden",
+    "http error 429: too many requests",
 )
 
 
 def is_bot_check(text):
     """
-    Tell whether yt-dlp output is YouTube's anti-bot sign-in wall.
+    Tell whether yt-dlp output means YouTube is blocking the exit IP.
 
     :param text: yt-dlp stderr text
     :return: True when the error means the exit IP is blocked
