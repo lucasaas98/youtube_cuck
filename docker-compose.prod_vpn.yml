@@ -8,7 +8,11 @@
 # reconnect never takes the site or the database down.
 
 x-vpn-gateway: &vpn-gateway
-    image: qmcgaw/gluetun
+    # Pinned development build of 2026-12-28: the first to log out of the VPN
+    # server when reconnecting (gluetun #3654). Before it, every reconnect left a
+    # dead session counting towards Proton's connection limit. Move to a stable
+    # release once one newer than v3.41.4 is out.
+    image: qmcgaw/gluetun@sha256:22e459bbffc3a74a133b724e4d3d3f942df2444441963a9181cebb7bd2358945
     init: true
     restart: unless-stopped
     devices:
